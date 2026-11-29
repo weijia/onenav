@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CalendarDays, Compass, Flag, FolderTree, NotebookPen, Server, UtensilsCrossed, Wallet } from 'lucide-react'
+import { CalendarDays, Castle, Compass, Flag, FolderTree, NotebookPen, Server, UtensilsCrossed, Wallet } from 'lucide-react'
 
 /**
  * 内置小应用的轻量元信息。
@@ -92,6 +92,14 @@ export const APP_MANIFEST: AppMeta[] = [
     accent: 'from-slate-500 to-indigo-600',
     description: '多主机目录结构浏览',
     entry: 'apps/filebrowser/index.html',
+  },
+  {
+    id: 'tower-defense',
+    name: '塔防游戏',
+    icon: Castle,
+    accent: 'from-rose-500 to-purple-600',
+    description: '导入地图 JSON 的塔防小游戏',
+    entry: 'apps/tower-defense/index.html',
   },
 ]
 

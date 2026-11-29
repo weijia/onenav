@@ -1,0 +1,24 @@
+{
+  "version": "1.0",
+  "name": "环城干道（示例）",
+  "description": "根据一条曲折的城市主干路设计的示例关卡，路径从左侧进入、右侧离开。",
+  "tileSize": 48,
+  "cols": 25,
+  "rows": 15,
+  "path": [
+    [0, 3],
+    [6, 3],
+    [6, 11],
+    [14, 11],
+    [14, 4],
+    [24, 4]
+  ],
+  "blocked": [
+    [2, 0], [3, 0], [2, 1],
+    [20, 13], [21, 13], [21, 14], [20, 14]
+  ],
+  "background": "#c8e6c9",
+  "startMoney": 220,
+  "startLives": 20,
+  "towerTypes": ["cannon", "frost", "sniper", "splash"]
+}

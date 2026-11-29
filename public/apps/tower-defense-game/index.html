@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>塔防游戏 · Tower Defense</title>
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>🏰 塔防游戏</h1>
+      <span class="sub">导入地图 JSON · 由高德地图截图生成</span>
+    </div>
+    <div class="hud">
+      <div class="hud-item">💰 <span id="money">0</span></div>
+      <div class="hud-item">❤️ <span id="lives">0</span></div>
+      <div class="hud-item">🌊 第 <span id="wave">0/0</span> 波 <span id="phase" class="phase"></span></div>
+      <div class="hud-actions">
+        <button id="importBtn" class="btn primary">📥 导入地图</button>
+        <button id="pauseBtn" class="btn">⏸ 暂停</button>
+        <button id="speedBtn" class="btn">⏩ x1</button>
+        <button id="restartBtn" class="btn">🔄 重开</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="mapName" class="mapname"></div>
+  <div id="mapInfo" class="mapinfo"></div>
+  <div class="tower-bar" id="towerBar"></div>
+
+  <div class="canvas-wrap">
+    <canvas id="game" width="1200" height="720"></canvas>
+    <div id="overlay" class="overlay"><div id="overlayText"></div><div class="hint">点击「重开」再来一局</div></div>
+  </div>
+
+  <div id="importPanel" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>导入地图 JSON</h2>
+        <button id="closeImport" class="btn ghost">✕</button>
+      </div>
+      <p class="hint-block">
+        把 Agent 生成的地图 JSON 复制到剪贴板，点「📋 从剪贴板粘贴并加载」直接导入（浏览器请求权限时请允许）；
+        也可选择 <code>.json</code> 文件，或手动粘贴到下方文本框后加载。
+        没有地图？<b>先复制下方提示词</b>给任意能看图的 AI Agent，附上一张地图截图即可生成。
+      </p>
+
+      <div class="prompt-section">
+        <div class="prompt-head">
+          <span>🤖 给 AI Agent 的地图生成提示词</span>
+          <button id="copyPromptBtn" class="btn">📋 复制提示词</button>
+        </div>
+        <textarea id="promptText" class="prompt-text" readonly rows="16">你是塔防游戏「tower-defense」的地图设计师。我会给你一张地图截图（通常是高德地图），
+请你分析截图，产出一份符合下方 schema 的地图 JSON，用于导入游戏。
+
+【你的任务】
+1. 识别截图中的主要道路 / 通道，把它设计成敌人行进的「路径 path」。
+   - 路径用若干折点表示，每个折点是网格坐标 [col, row]。
+   - 路径应从画布一个边缘进入、另一个边缘离开（或有明确起点和终点）。
+   - 折点之间走直线（横、竖或斜线均可），尽量贴合截图中的道路走向。
+2. 识别截图中适合「建塔」的区域（道路两侧的陆地、建筑屋顶、空地），把这些格子列入
+   buildable；识别「不可建造」的区域（水域、大建筑内部、绿化带）列入 blocked。
+   - 如果你觉得分析逐格太繁琐，可以省略 buildable 和 blocked：游戏会默认「非路径
+     的所有格子都可建造」。这种情况下请至少把明显的水域/大建筑放进 blocked。
+3. 选择合理的网格尺寸：cols × rows，建议 15~30 列、10~20 行；tileSize 建议 40~56。
+4. （可选）设计 waves 波次；若不写，游戏会用默认波次。
+
+【硬性约束】
+- 只输出一个 JSON 对象，不要输出解释文字、不要用 markdown 代码块包裹（除非我要求）。
+- version 必须是字符串 "1.0"。
+- path 至少 2 个点，所有 [col,row] 必须在 [0,cols)×[0,rows) 范围内。
+- buildable / blocked 中的坐标都必须在网格范围内。
+- 不要让 path 穿过 blocked 格子。
+- 起点尽量放在左/上边缘，终点放在右/下边缘，保证路径贯穿画布。
+
+【输出 schema】
+{
+  "version": "1.0",
+  "name": "给地图起个名字",
+  "description": "一句话说明（基于截图的来源/特征）",
+  "tileSize": 48,
+  "cols": 25,
+  "rows": 15,
+  "path": [ [0, 7], [12, 7], [12, 2], [24, 2] ],
+  "blocked": [ [5, 0], [5, 1] ],
+  "background": "#c8e6c9",
+  "startMoney": 200,
+  "startLives": 20
+}
+
+现在我会提供截图，请输出 JSON。</textarea>
+        <span id="copyPromptMsg" class="msg"></span>
+      </div>
+
+      <div class="import-row">
+        <input type="file" id="fileInput" accept="application/json,.json" />
+        <button id="sampleBtn" class="btn">🏙 加载示例：环城干道</button>
+        <button id="sampleMtnBtn" class="btn">🏔 加载示例：盘山河谷</button>
+      </div>
+      <textarea id="pasteArea" rows="8" placeholder='在此粘贴地图 JSON，例如：{"version":"1.0","name":"..."}'></textarea>
+      <div class="import-row">
+        <button id="pasteFromClipBtn" class="btn primary">📋 从剪贴板粘贴并加载</button>
+        <button id="pasteLoadBtn" class="btn">校验文本框并加载</button>
+      </div>
+      <div id="importMsg" class="msg"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <footer class="foot">
+    左键建造 · 右键出售（返还 70%）· 把 <code>.json</code> 拖到窗口任意处也可导入
+  </footer>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
