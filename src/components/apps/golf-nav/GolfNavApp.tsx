@@ -231,7 +231,7 @@ export default function GolfNavApp() {
   // 单洞栅格缓存：findPath 每次会调用 3 次 ensureGrid，重新 buildGrid 开销大。
   const gridCacheRef = useRef<{ hole: any; grid: any } | null>(null)
   // 跨洞栅格缓存：人/目的地在单洞栅格外时现建（覆盖两者之间整条线段）。
-  const navGridRef = useRef<{ grid: any } | null>(null)
+  const navGridRef = useRef<{ course: any; grid: any } | null>(null)
 
   // 当前应高亮的几何 id：选中的单个标注优先；否则聚焦分类时高亮该分类跨所有洞的全部区域
   const highlightIds = useMemo(() => {
@@ -730,7 +730,11 @@ export default function GolfNavApp() {
 
   const ensureNavGrid = (from: Point, goal: Point) => {
     const cached = navGridRef.current
-    if (cached && insideWithMargin(cached.grid, from, 40) && insideWithMargin(cached.grid, goal, 40)) {
+    // 必须同时比对 course 身份：共享数据是异步加载的，首条路线可能在标注（水域/界外）还没读进来
+    // 时就建了栅格；只按「两端点在栅格内」复用，会让之后所有路线都跑在一块没有障碍的旧图上，
+    // 表现就是路线横穿水域。
+    if (cached && cached.course === course
+      && insideWithMargin(cached.grid, from, 40) && insideWithMargin(cached.grid, goal, 40)) {
       return cached.grid
     }
     const padMeters = 120
@@ -748,7 +752,7 @@ export default function GolfNavApp() {
       },
       resolutionMeters: 2,
     })
-    navGridRef.current = { grid }
+    navGridRef.current = { course, grid }
     return grid
   }
 
@@ -759,8 +763,8 @@ export default function GolfNavApp() {
   // 现在网格跟着人走：附近若有球场要素就照常避障，没有标注的地方按开阔地处理。
   const ensureRoamGrid = useCallback((anchor: Point) => {
     const cached = roamGridRef.current
-    // 走出一半半径再重建，避免每按一次键都重算
-    if (cached && latLngDistance(cached.anchor, anchor) < ROAM_GRID_RADIUS_METERS * 0.5) {
+    // 走出一半半径再重建，避免每按一次键都重算；course 变了（共享数据/同步更新）也必须重建
+    if (cached && cached.course === course && latLngDistance(cached.anchor, anchor) < ROAM_GRID_RADIUS_METERS * 0.5) {
       return cached.grid
     }
     const r = ROAM_GRID_RADIUS_METERS
@@ -775,7 +779,7 @@ export default function GolfNavApp() {
       resolutionMeters: 2,
       blockingTypes: ROAM_BLOCKING_TYPES,
     })
-    roamGridRef.current = { anchor, grid }
+    roamGridRef.current = { course, anchor, grid }
     return grid
   }, [course])
 
@@ -1175,6 +1179,15 @@ export default function GolfNavApp() {
     computeNavRoute(dest, destNameRef.current || '目的地', true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [position, navActive, dest])
+
+  // 球场数据变更（首次读库完成、同步更新）后，已画的路线是基于旧栅格算的，
+  // 必须按新的标注重算一次，否则会出现"路线穿过刚加载进来的水域"。
+  useEffect(() => {
+    if (!navRef.current || !destRef.current) return
+    lastRouteFromRef.current = null
+    computeNavRoute(destRef.current, destNameRef.current || '目的地', true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [course])
 
   const calculateShot = () => {
     if (!position) { setResult('请先点「定位」获取当前位置。'); return }
