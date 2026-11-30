@@ -93,6 +93,10 @@ const DIRS8: Array<[number, number]> = [
 // 短途「出逃走廊」：人在沙坑/树林/水里时，路线从真实位置起步先走出来，
 // 而不是把人瞬移到禁区边缘（那样线头会和人断开一段）。
 // 只收集受阻格；一旦某方向邻居可走就标记 reachedPassable 并停止沿该分支扩张。
+// 出逃走廊的逐级放宽步数：24 格≈48m（薄沙坑）、48≈96m（树林）、80≈160m、
+// 200≈400m（大块界外带）。取第一个能找到出口的预算。
+const ESCAPE_STEP_BUDGETS = [24, 48, 80, 200]
+
 function collectEscapeCells(grid: any, col: number, row: number, maxSteps: number) {
   const cells: number[] = [row * grid.width + col]
   const seen = new Set<number>(cells)
@@ -947,7 +951,7 @@ export default function GolfNavApp() {
       const blockerName = LABELS[startBlocker] || '障碍区'
       const base = g
       let escaped = false
-      for (const steps of [24, 48, 80]) {
+      for (const steps of ESCAPE_STEP_BUDGETS) {
         const { cells, reachedPassable } = collectEscapeCells(base, startCell.col, startCell.row, steps)
         if (!reachedPassable) continue
         const g2: any = { ...base, blocked: new Uint8Array(base.blocked), cost: new Float32Array(base.cost) }
@@ -962,7 +966,7 @@ export default function GolfNavApp() {
       if (!escaped) {
         setNavInfo({ remain: straight, bearing: bear, offRoute: true, warn: `你在「${blockerName}」深处` })
         if (!silent) {
-          setResult(`你当前在「${blockerName}」里，且这块区域太大（>${Math.round(80 * g.resolution)} 米），暂时算不出走出来的一步。\n先朝任意方向走到可走区域，再点「定位」重试。`)
+          setResult(`你当前在「${blockerName}」里，且这块区域太大（>${Math.round(ESCAPE_STEP_BUDGETS[ESCAPE_STEP_BUDGETS.length - 1] * g.resolution)} 米），暂时算不出走出来的一步。\n先朝任意方向走到可走区域，再点「定位」重试。`)
         }
         return false
       }
