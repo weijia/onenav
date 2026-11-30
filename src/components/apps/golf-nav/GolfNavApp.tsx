@@ -910,7 +910,9 @@ export default function GolfNavApp() {
     } else {
       syncMyPosition(positionRef.current) // 立即重绘回普通圆点
       setRoamHint('')
-      setResult('键盘漫游已关闭。')
+      setResult(navRef.current
+        ? '键盘漫游已关闭；导航还在，位置会改回 GPS 定位点并按新位置重算路线。'
+        : '键盘漫游已关闭。')
     }
   }
 
