@@ -3,7 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { FEATURE_TYPES, loadCourse } from '@/golf-nav-engine/data/course-schema.js'
 import { normalizePoint } from '@/golf-nav-engine/data/coordinates.js'
-import { buildGrid, worldToCell, cellToLatLng, snapToPassable, isBlocked, blockerTypeAt } from '@/golf-nav-engine/geo/passability.js'
+import { buildGrid, worldToCell, cellToLatLng, snapToPassable, isBlocked, blockerTypeAt, isInsideGrid } from '@/golf-nav-engine/geo/passability.js'
 import { latLngDistance } from '@/golf-nav-engine/geo/geometry.js'
 import { findPath } from '@/golf-nav-engine/nav/astar.js'
 import { adviseShot } from '@/golf-nav-engine/nav/shot-advisor.js'
@@ -218,6 +218,8 @@ export default function GolfNavApp() {
   const featureTapRef = useRef(0)
   // 单洞栅格缓存：findPath 每次会调用 3 次 ensureGrid，重新 buildGrid 开销大。
   const gridCacheRef = useRef<{ hole: any; grid: any } | null>(null)
+  // 跨洞栅格缓存：人/目的地在单洞栅格外时现建（覆盖两者之间整条线段）。
+  const navGridRef = useRef<{ grid: any } | null>(null)
 
   // 当前应高亮的几何 id：选中的单个标注优先；否则聚焦分类时高亮该分类跨所有洞的全部区域
   const highlightIds = useMemo(() => {
@@ -693,10 +695,31 @@ export default function GolfNavApp() {
     return grid
   }
 
-  const cellFor = (p: Point) => {
-    const g = ensureGrid()
-    const c = worldToCell(g, p)
-    return snapToPassable(g, c.col, c.row) || c
+  // 导航用栅格：两端都在本洞栅格内时直接复用（快、分辨率最细）；
+  // 否则现建一块覆盖「人 → 目的地」整条线段的栅格。
+  // 起因：worldToCell 会把越界坐标钳到边界，人站在洞外、或目的地跨到别的洞时，
+  // 起终点会被压成同一个边界格 → findPath 返回单点、路线 0 米（地图上看不到任何线）。
+  const ensureNavGrid = (from: Point, goal: Point) => {
+    const holeGrid = ensureGrid()
+    if (isInsideGrid(holeGrid, from) && isInsideGrid(holeGrid, goal)) return holeGrid
+    const cached = navGridRef.current
+    if (cached && isInsideGrid(cached.grid, from) && isInsideGrid(cached.grid, goal)) return cached.grid
+    const padMeters = 60
+    const latMid = (from.lat + goal.lat) / 2
+    const halfLat = Math.abs(from.lat - goal.lat) / 2 + padMeters / 111320
+    const lngScale = Math.max(0.2, Math.cos((latMid * Math.PI) / 180))
+    const lngMid = (from.lng + goal.lng) / 2
+    const halfLng = Math.abs(from.lng - goal.lng) / 2 + padMeters / (111320 * lngScale)
+    const grid = buildGrid(course, {
+      origin: { lat: latMid, lng: lngMid },
+      bounds: {
+        south: latMid - halfLat, north: latMid + halfLat,
+        west: lngMid - halfLng, east: lngMid + halfLng,
+      },
+      resolutionMeters: 2,
+    })
+    navGridRef.current = { grid }
+    return grid
   }
 
   // ===== 键盘漫游 =====
@@ -891,9 +914,12 @@ export default function GolfNavApp() {
   const calculateRoute = () => {
     if (!position) { setResult('请先点「定位」获取当前位置。'); return }
     const goal = target === 'tee' ? currentHole.tee : currentHole.green
-    const r = findPath(ensureGrid(), cellFor(position), cellFor(goal as Point), { mode: 'walk' })
+    const g = ensureNavGrid(position, goal as Point)
+    const sc = worldToCell(g, position)
+    const gc = worldToCell(g, goal as Point)
+    const r = findPath(g, snapToPassable(g, sc.col, sc.row) || sc, snapToPassable(g, gc.col, gc.row) || gc, { mode: 'walk' })
     if (!r.found) { setResult('当前位置到目标无可行路线。'); return }
-    const pts = r.points.map((c: any) => cellToLatLng(ensureGrid(), c.col, c.row))
+    const pts = r.points.map((c: any) => cellToLatLng(g, c.col, c.row))
     routeRef.current = pts
     applyLines()
     syncMyPosition(position)
@@ -936,7 +962,7 @@ export default function GolfNavApp() {
       if (!silent) setResult('请先点「定位」获取当前位置。')
       return false
     }
-    let g = ensureGrid()
+    let g = ensureNavGrid(from, goal)
     const startCell = worldToCell(g, from)
     const bear = bearingOf(from, goal)
     const straight = latLngDistance(from, goal)
@@ -988,6 +1014,13 @@ export default function GolfNavApp() {
     }
 
     const r = findPath(g, startCell, goalCell, { mode: 'walk' })
+    // 临时诊断：定位"路线 0 米"这类问题（上线核对后移除）
+    console.log('[golf-nav] route', JSON.stringify({
+      grid: [g.width, g.height, g.resolution, Number(g.minX.toFixed(1)), Number(g.minY.toFixed(1))],
+      from: [from.lat, from.lng], goal: [goal.lat, goal.lng],
+      startCell, goalCell, straight: Math.round(straight), found: r.found,
+      points: r.points.length, distM: r.distanceMeters,
+    }))
     if (!r.found) {
       setNavInfo({ remain: straight, bearing: bear, offRoute: true })
       if (!silent) {
@@ -998,6 +1031,14 @@ export default function GolfNavApp() {
     const pts = r.points.map((c: any) => cellToLatLng(g, c.col, c.row))
     let dist = 0
     for (let i = 1; i < pts.length; i++) dist += latLngDistance(pts[i - 1], pts[i])
+    // 两端被压到同一格时不要去假装"导航已开始"：路线会是 0 米、地图上什么都没有。
+    if (straight > NAV_ARRIVE_METERS && (pts.length < 2 || dist < 1)) {
+      setNavInfo(null)
+      if (!silent) {
+        setResult(`目的地「${label}」算出来的路线是 0 米（起终点落进了同一格）。\n换个更远的目的地，或点「定位」刷新当前位置再试。`)
+      }
+      return false
+    }
     // 到达判定：直线距离足够近就收尾
     if (straight <= NAV_ARRIVE_METERS) {
       stopNav(`已到达「${label}」附近，导航结束。`)

@@ -173,8 +173,17 @@ export function worldToCell(grid, point) {
   };
 }
 
-export function cellToLatLng(grid, col, row) {
-  return localToLatLng(grid.minX + (col + 0.5) * grid.resolution,
+// 点是否真的落在栅格覆盖范围内。worldToCell 会把越界坐标钳到边界，
+// 两端都在界外时会被压成同一格，路线因此退化成 0 米——调用方靠这个判断重建栅格。
+export function isInsideGrid(grid, point) {
+  const ll = Array.isArray(point) ? { lat: point[0], lng: point[1] } : point;
+  if (!ll || !Number.isFinite(ll.lat) || !Number.isFinite(ll.lng)) return false;
+  const local = toLocalMeters(ll.lat, ll.lng, grid.origin);
+  return local.x >= grid.minX && local.x <= grid.minX + (grid.width - 1) * grid.resolution
+    && local.y >= grid.minY && local.y <= grid.minY + (grid.height - 1) * grid.resolution;
+}
+
+export function cellToLatLng(grid, col, row) {  return localToLatLng(grid.minX + (col + 0.5) * grid.resolution,
     grid.minY + (row + 0.5) * grid.resolution, grid.origin);
 }
 
