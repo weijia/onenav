@@ -84,6 +84,64 @@ const NAV_RECOMPUTE_METERS = 12
 // 到达判定（米）。
 const NAV_ARRIVE_METERS = 8
 
+// 8 邻域（BFS 用，与 A* 的邻域定义保持一致）。
+const DIRS8: Array<[number, number]> = [
+  [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
+]
+
+// 从「受阻格」出发，按步数由近到远收集需要临时解除阻挡的格子，用于生成一条
+// 短途「出逃走廊」：人在沙坑/树林/水里时，路线从真实位置起步先走出来，
+// 而不是把人瞬移到禁区边缘（那样线头会和人断开一段）。
+// 只收集受阻格；一旦某方向邻居可走就标记 reachedPassable 并停止沿该分支扩张。
+function collectEscapeCells(grid: any, col: number, row: number, maxSteps: number) {
+  const cells: number[] = [row * grid.width + col]
+  const seen = new Set<number>(cells)
+  let frontier: Array<[number, number]> = [[col, row]]
+  let reachedPassable = false
+  for (let step = 0; step < maxSteps && frontier.length; step += 1) {
+    const next: Array<[number, number]> = []
+    for (const [c, r] of frontier) {
+      for (const [dx, dy] of DIRS8) {
+        const nc = c + dx
+        const nr = r + dy
+        if (nc < 0 || nr < 0 || nc >= grid.width || nr >= grid.height) continue
+        const idx = nr * grid.width + nc
+        if (seen.has(idx)) continue
+        seen.add(idx)
+        if (grid.blocked[idx] !== 1) { reachedPassable = true; continue }
+        cells.push(idx)
+        next.push([nc, nr])
+      }
+    }
+    frontier = next
+  }
+  return { cells, reachedPassable }
+}
+
+// 真实最近的可行格（8 邻域 BFS，步数少的先到），比 snapToPassable 的环扫描更中性。
+function nearestPassableCell(grid: any, col: number, row: number, maxSteps: number) {
+  if (grid.blocked[row * grid.width + col] !== 1) return { col, row }
+  const seen = new Set<number>([row * grid.width + col])
+  let frontier: Array<[number, number]> = [[col, row]]
+  for (let step = 0; step < maxSteps && frontier.length; step += 1) {
+    const next: Array<[number, number]> = []
+    for (const [c, r] of frontier) {
+      for (const [dx, dy] of DIRS8) {
+        const nc = c + dx
+        const nr = r + dy
+        if (nc < 0 || nr < 0 || nc >= grid.width || nr >= grid.height) continue
+        const idx = nr * grid.width + nc
+        if (seen.has(idx)) continue
+        seen.add(idx)
+        if (grid.blocked[idx] !== 1) return { col: nc, row: nr }
+        next.push([nc, nr])
+      }
+    }
+    frontier = next
+  }
+  return null
+}
+
 export default function GolfNavApp() {
   const { data: sharedData, loading: sharedLoading } = useSharedGolfData()
   // 共享数据（球场地图标注）优先；尚无 tee/green 标注时回退内置示例球场。
@@ -143,7 +201,7 @@ export default function GolfNavApp() {
   const [destName, setDestName] = useState('')
   const [pickDest, setPickDest] = useState(false)
   const [navActive, setNavActive] = useState(false)
-  const [navInfo, setNavInfo] = useState<{ remain: number; bearing: number; offRoute: boolean } | null>(null)
+  const [navInfo, setNavInfo] = useState<{ remain: number; bearing: number; offRoute: boolean; warn?: string } | null>(null)
   const destRef = useRef<Point | null>(null)
   const destNameRef = useRef('')
   const pickDestRef = useRef(false)
@@ -874,14 +932,58 @@ export default function GolfNavApp() {
       if (!silent) setResult('请先点「定位」获取当前位置。')
       return false
     }
-    const g = ensureGrid()
-    const cellOf = (p: Point) => {
-      const c = worldToCell(g, p)
-      return snapToPassable(g, c.col, c.row) || c
-    }
-    const r = findPath(g, cellOf(from), cellOf(goal), { mode: 'walk' })
+    let g = ensureGrid()
+    const startCell = worldToCell(g, from)
     const bear = bearingOf(from, goal)
     const straight = latLngDistance(from, goal)
+
+    // 起点落在禁区（沙坑/水障碍/树木/界外/休息区）里：给一条短途「出逃走廊」，
+    // 让路线从真实位置起步，先走出来再绕障。走廊长度按 24/48/80 格逐级放宽，
+    // 覆盖从薄沙坑到成片树林、界外带。
+    let startBlocker: string | null = isBlocked(g, startCell.col, startCell.row)
+      ? (blockerTypeAt(g, startCell.col, startCell.row) || 'blocked')
+      : null
+    if (startBlocker) {
+      const blockerName = LABELS[startBlocker] || '障碍区'
+      const base = g
+      let escaped = false
+      for (const steps of [24, 48, 80]) {
+        const { cells, reachedPassable } = collectEscapeCells(base, startCell.col, startCell.row, steps)
+        if (!reachedPassable) continue
+        const g2: any = { ...base, blocked: new Uint8Array(base.blocked), cost: new Float32Array(base.cost) }
+        for (const idx of cells) {
+          g2.blocked[idx] = 0
+          g2.cost[idx] = 3 // 穿越障碍代价偏高：能走出去，但 A* 优先走短的出逃方向
+        }
+        g = g2
+        escaped = true
+        break
+      }
+      if (!escaped) {
+        setNavInfo({ remain: straight, bearing: bear, offRoute: true, warn: `你在「${blockerName}」深处` })
+        if (!silent) {
+          setResult(`你当前在「${blockerName}」里，且这块区域太大（>${Math.round(80 * g.resolution)} 米），暂时算不出走出来的一步。\n先朝任意方向走到可走区域，再点「定位」重试。`)
+        }
+        return false
+      }
+    }
+
+    // 目的地落在障碍里：就近挪到可走点（例如点在沙坑正中间）。
+    const goalRaw = worldToCell(g, goal)
+    let goalCell = goalRaw
+    let goalSnapped = false
+    if (isBlocked(g, goalRaw.col, goalRaw.row)) {
+      const near = nearestPassableCell(g, goalRaw.col, goalRaw.row, 30)
+      if (!near) {
+        setNavInfo({ remain: straight, bearing: bear, offRoute: true })
+        if (!silent) setResult(`目的地「${label}」整片都是障碍，附近找不到可走点。\n请换一个目的地。`)
+        return false
+      }
+      goalCell = near
+      goalSnapped = true
+    }
+
+    const r = findPath(g, startCell, goalCell, { mode: 'walk' })
     if (!r.found) {
       setNavInfo({ remain: straight, bearing: bear, offRoute: true })
       if (!silent) {
@@ -897,6 +999,11 @@ export default function GolfNavApp() {
       stopNav(`已到达「${label}」附近，导航结束。`)
       return true
     }
+    const warn = startBlocker
+      ? `你在「${LABELS[startBlocker] || '障碍区'}」内，先从里面走出来`
+      : goalSnapped
+        ? '目的地已在障碍旁就近对齐'
+        : undefined
     routeRef.current = pts
     applyLines()
     destRef.current = goal
@@ -905,10 +1012,12 @@ export default function GolfNavApp() {
     lastRouteFromRef.current = from
     navRef.current = true
     setNavActive(true)
-    setNavInfo({ remain: dist, bearing: bear, offRoute: false })
+    setNavInfo({ remain: dist, bearing: bear, offRoute: false, warn })
     syncMyPosition(from)
     if (!silent) {
-      setResult(`避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n路上会自动绕开水障碍、界外、沙坑等障碍`)
+      setResult(
+        `${warn ? `${warn}。\n` : ''}避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n路上会自动绕开水障碍、界外、沙坑等障碍`,
+      )
     }
     return true
   }
@@ -1250,6 +1359,7 @@ export default function GolfNavApp() {
             <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-[640] rounded-lg bg-emerald-600/95 px-3 py-1.5 text-xs text-white shadow">
               目的地 {destName || '自定义点'} · 沿路线剩余约 {navInfo.remain.toFixed(0)} 米 · 方向 {bearingLabel(navInfo.bearing)}
               {navInfo.offRoute ? ' · 暂时无可行路线' : ''}
+              {navInfo.warn ? ` · ${navInfo.warn}` : ''}
             </div>
           )}
           {/* 数据同步组入口（appId: golf）——与球场地图页保持一致的右上角范式 */}
