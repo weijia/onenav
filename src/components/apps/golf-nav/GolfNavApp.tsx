@@ -1014,13 +1014,6 @@ export default function GolfNavApp() {
     }
 
     const r = findPath(g, startCell, goalCell, { mode: 'walk' })
-    // 临时诊断：定位"路线 0 米"这类问题（上线核对后移除）
-    console.log('[golf-nav] route', JSON.stringify({
-      grid: [g.width, g.height, g.resolution, Number(g.minX.toFixed(1)), Number(g.minY.toFixed(1))],
-      from: [from.lat, from.lng], goal: [goal.lat, goal.lng],
-      startCell, goalCell, straight: Math.round(straight), found: r.found,
-      points: r.points.length, distM: r.distanceMeters,
-    }))
     if (!r.found) {
       setNavInfo({ remain: straight, bearing: bear, offRoute: true })
       if (!silent) {
