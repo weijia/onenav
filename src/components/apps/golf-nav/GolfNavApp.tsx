@@ -1120,11 +1120,14 @@ export default function GolfNavApp() {
   }
 
   // 跟随中位移超过阈值就重算路线（位置来自 watchPosition 的 state 更新）。
+  // 键盘漫游的步长可以是 2 米，按 12 米阈值会"按好几下才动一次路线"，
+  // 所以漫游时把阈值压到 1 米：每走一步都按新位置重算。
   useEffect(() => {
     if (!navActive || !dest) return
     if (!position) return
     const last = lastRouteFromRef.current
-    if (last && latLngDistance(last, position) < NAV_RECOMPUTE_METERS) return
+    const threshold = roamingRef.current ? 1 : NAV_RECOMPUTE_METERS
+    if (last && latLngDistance(last, position) < threshold) return
     computeNavRoute(dest, destNameRef.current || '目的地', true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [position, navActive, dest])
