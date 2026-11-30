@@ -751,6 +751,10 @@ export default function GolfNavApp() {
         west: lngMid - halfLng, east: lngMid + halfLng,
       },
       resolutionMeters: 2,
+      // 与键盘漫游同一套规则：所有已标注的面要素（球道/果岭/发球台/长草区/沙坑/水域/树木/界外/休息区）
+      // 一律当墙，只有球车道与完全没有标注的地面可走。之前导航只挡真障碍，同一条线在漫游里走不通、
+      // 在导航里却能穿过去，看着就像"路线穿过障碍"。
+      blockingTypes: ROAM_BLOCKING_TYPES,
     })
     navGridRef.current = { course, grid }
     return grid
@@ -1042,7 +1046,8 @@ export default function GolfNavApp() {
     let goalCell = goalRaw
     let goalSnapped = false
     if (isBlocked(g, goalRaw.col, goalRaw.row)) {
-      const near = nearestPassableCell(g, goalRaw.col, goalRaw.row, 30)
+      // 所有标注都当墙后，目的地很容易落在某片绿地/球道中间，就近搜索半径放宽到 120 格（约 240 米）
+      const near = nearestPassableCell(g, goalRaw.col, goalRaw.row, 120)
       if (!near) {
         setNavInfo({ remain: straight, bearing: bear, offRoute: true })
         if (!silent) setResult(`目的地「${label}」整片都是障碍，附近找不到可走点。\n请换一个目的地。`)
@@ -1107,7 +1112,7 @@ export default function GolfNavApp() {
     syncMyPosition(from)
     if (!silent) {
       setResult(
-        `${warn ? `${warn}。\n` : ''}避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n路上会自动绕开水障碍、界外、沙坑等障碍${roamingRef.current ? '\n（键盘漫游中：每走一步都会按新位置重算路线）' : ''}`,
+        `${warn ? `${warn}。\n` : ''}避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n所有标注区域都会绕开（只在球车道与无标注地面走）${roamingRef.current ? '\n（键盘漫游中：每走一步都会按新位置重算路线）' : ''}`,
       )
     }
     return true
