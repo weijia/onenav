@@ -89,37 +89,49 @@ const DIRS8: Array<[number, number]> = [
   [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
 ]
 
-// 从「受阻格」出发，按步数由近到远收集需要临时解除阻挡的格子，用于生成一条
-// 短途「出逃走廊」：人在沙坑/树林/水里时，路线从真实位置起步先走出来，
-// 而不是把人瞬移到禁区边缘（那样线头会和人断开一段）。
-// 只收集受阻格；一旦某方向邻居可走就标记 reachedPassable 并停止沿该分支扩张。
-// 出逃走廊的逐级放宽步数：24 格≈48m（薄沙坑）、48≈96m（树林）、80≈160m、
-// 200≈400m（大块界外带）。取第一个能找到出口的预算。
-const ESCAPE_STEP_BUDGETS = [24, 48, 80, 200]
+// 从「受阻格」出发，BFS 找到最近的出口，只把「起点→出口」这一条狭窄通道临时打开。
+// 之前是 8 邻域把所有能摸到的受阻格整片解锁，预算一放大（80/200 格）就等于在障碍区里
+// 开出一大片"任意穿行区"，路线会从水域/界外穿过去——现在只开一条缝，够走出来就行。
+const ESCAPE_STEP_BUDGETS = [24, 48, 80]
 
-function collectEscapeCells(grid: any, col: number, row: number, maxSteps: number) {
-  const cells: number[] = [row * grid.width + col]
-  const seen = new Set<number>(cells)
-  let frontier: Array<[number, number]> = [[col, row]]
-  let reachedPassable = false
-  for (let step = 0; step < maxSteps && frontier.length; step += 1) {
-    const next: Array<[number, number]> = []
-    for (const [c, r] of frontier) {
+function escapeChain(grid: any, col: number, row: number, maxSteps: number) {
+  const width = grid.width
+  const startIdx = row * width + col
+  if (grid.blocked[startIdx] !== 1) return { chain: [startIdx], reachedPassable: true, steps: 0 }
+  const parent = new Map<number, number>()
+  const seen = new Set<number>([startIdx])
+  let frontier: number[] = [startIdx]
+  for (let step = 1; step <= maxSteps && frontier.length; step += 1) {
+    const next: number[] = []
+    for (const idx of frontier) {
+      const c = idx % width
+      const r = (idx - c) / width
       for (const [dx, dy] of DIRS8) {
         const nc = c + dx
         const nr = r + dy
-        if (nc < 0 || nr < 0 || nc >= grid.width || nr >= grid.height) continue
-        const idx = nr * grid.width + nc
-        if (seen.has(idx)) continue
-        seen.add(idx)
-        if (grid.blocked[idx] !== 1) { reachedPassable = true; continue }
-        cells.push(idx)
-        next.push([nc, nr])
+        if (nc < 0 || nr < 0 || nc >= width || nr >= grid.height) continue
+        const nIdx = nr * width + nc
+        if (seen.has(nIdx)) continue
+        seen.add(nIdx)
+        if (grid.blocked[nIdx] !== 1) {
+          // 回溯出「起点 → 出口」的整条通道（含出口格）
+          const chain = [nIdx]
+          let cur = idx
+          while (cur !== startIdx) {
+            chain.push(cur)
+            cur = parent.get(cur) as number
+          }
+          chain.push(startIdx)
+          chain.reverse()
+          return { chain, reachedPassable: true, steps: step }
+        }
+        parent.set(nIdx, idx)
+        next.push(nIdx)
       }
     }
     frontier = next
   }
-  return { cells, reachedPassable }
+  return { chain: [startIdx], reachedPassable: false, steps: maxSteps }
 }
 
 // 真实最近的可行格（8 邻域 BFS，步数少的先到），比 snapToPassable 的环扫描更中性。
@@ -698,21 +710,36 @@ export default function GolfNavApp() {
     return grid
   }
 
-  // 导航用栅格：两端都在本洞栅格内时直接复用（快、分辨率最细）；
-  // 否则现建一块覆盖「人 → 目的地」整条线段的栅格。
-  // 起因：worldToCell 会把越界坐标钳到边界，人站在洞外、或目的地跨到别的洞时，
-  // 起终点会被压成同一个边界格 → findPath 返回单点、路线 0 米（地图上看不到任何线）。
+  // 导航用栅格：一律按「人 → 目的地」附近现建一块 2 米栅格，且**参与全部洞的全部要素**
+  // （不传 holeNumbers）。旧实现有两条坑：
+  //  1) 「两端都在本洞栅格内就直接复用」——本洞栅格的 bounds 只由 tee/green 5 公里内的要素
+  //     推出，场外/别洞的水域界外根本不在图里，于是路线直接穿水；
+  //  2) 场地跨区（共享数据里 tee/green 与滨江一带的标注相隔几十公里）时，按 course.bounds
+  //     建栅格会触发 MAX_CELLS 自动放大分辨率（几十米一格），细窄河道整段漏掉。
+  // 现在固定用端点包围盒（+120 米留白，最小 150 米半幅）建局部栅格：分辨率稳定 2 米、
+  // 要素全量参与，两端点都落在带 40 米余量的范围内才复用缓存。
+  const insideWithMargin = (grid: any, p: Point, marginMeters: number) => {
+    const dLat = marginMeters / 111320
+    const dLng = marginMeters / (111320 * Math.max(0.2, Math.cos((p.lat * Math.PI) / 180)))
+    return isInsideGrid(grid, p)
+      && isInsideGrid(grid, { lat: p.lat + dLat, lng: p.lng })
+      && isInsideGrid(grid, { lat: p.lat - dLat, lng: p.lng })
+      && isInsideGrid(grid, { lat: p.lat, lng: p.lng + dLng })
+      && isInsideGrid(grid, { lat: p.lat, lng: p.lng - dLng })
+  }
+
   const ensureNavGrid = (from: Point, goal: Point) => {
-    const holeGrid = ensureGrid()
-    if (isInsideGrid(holeGrid, from) && isInsideGrid(holeGrid, goal)) return holeGrid
     const cached = navGridRef.current
-    if (cached && isInsideGrid(cached.grid, from) && isInsideGrid(cached.grid, goal)) return cached.grid
-    const padMeters = 60
+    if (cached && insideWithMargin(cached.grid, from, 40) && insideWithMargin(cached.grid, goal, 40)) {
+      return cached.grid
+    }
+    const padMeters = 120
+    const minHalfMeters = 150
     const latMid = (from.lat + goal.lat) / 2
-    const halfLat = Math.abs(from.lat - goal.lat) / 2 + padMeters / 111320
-    const lngScale = Math.max(0.2, Math.cos((latMid * Math.PI) / 180))
     const lngMid = (from.lng + goal.lng) / 2
-    const halfLng = Math.abs(from.lng - goal.lng) / 2 + padMeters / (111320 * lngScale)
+    const lngScale = Math.max(0.2, Math.cos((latMid * Math.PI) / 180))
+    const halfLat = Math.max(minHalfMeters, Math.abs(from.lat - goal.lat) / 2 * 111320 + padMeters) / 111320
+    const halfLng = Math.max(minHalfMeters, Math.abs(from.lng - goal.lng) / 2 * 111320 * lngScale + padMeters) / (111320 * lngScale)
     const grid = buildGrid(course, {
       origin: { lat: latMid, lng: lngMid },
       bounds: {
@@ -968,6 +995,7 @@ export default function GolfNavApp() {
       return false
     }
     let g = ensureNavGrid(from, goal)
+    const baseGrid = g
     const startCell = worldToCell(g, from)
     const bear = bearingOf(from, goal)
     const straight = latLngDistance(from, goal)
@@ -978,19 +1006,21 @@ export default function GolfNavApp() {
     let startBlocker: string | null = isBlocked(g, startCell.col, startCell.row)
       ? (blockerTypeAt(g, startCell.col, startCell.row) || 'blocked')
       : null
+    let escapeCells: Set<number> | null = null
     if (startBlocker) {
       const blockerName = LABELS[startBlocker] || '障碍区'
       const base = g
       let escaped = false
       for (const steps of ESCAPE_STEP_BUDGETS) {
-        const { cells, reachedPassable } = collectEscapeCells(base, startCell.col, startCell.row, steps)
+        const { chain, reachedPassable } = escapeChain(base, startCell.col, startCell.row, steps)
         if (!reachedPassable) continue
         const g2: any = { ...base, blocked: new Uint8Array(base.blocked), cost: new Float32Array(base.cost) }
-        for (const idx of cells) {
+        for (const idx of chain) {
           g2.blocked[idx] = 0
-          g2.cost[idx] = 3 // 穿越障碍代价偏高：能走出去，但 A* 优先走短的出逃方向
+          g2.cost[idx] = 3 // 出逃通道代价偏高：能走出去，但 A* 不会把整片障碍当捷径
         }
         g = g2
+        escapeCells = new Set(chain)
         escaped = true
         break
       }
@@ -1023,6 +1053,20 @@ export default function GolfNavApp() {
       setNavInfo({ remain: straight, bearing: bear, offRoute: true })
       if (!silent) {
         setResult(`目的地「${label}」暂时到不了：中间被水域/界外等挡住。\n可换个目的地，或先走到起点附近再试。`)
+      }
+      return false
+    }
+    // 兜底校验：除「出逃通道」那几格外，路线不能落在原始栅格的受阻格里。
+    // 一旦越界就说明栅格/走廊逻辑漏掉了障碍，宁可给提示也不画一条穿障碍的线。
+    const escapeSet = escapeCells
+    const crossings = r.points.filter((c: any) => {
+      const idx = c.row * baseGrid.width + c.col
+      return baseGrid.blocked[idx] === 1 && !(escapeSet && escapeSet.has(idx))
+    }).length
+    if (crossings > 0) {
+      setNavInfo({ remain: straight, bearing: bear, offRoute: true })
+      if (!silent) {
+        setResult(`路线校验没通过（有 ${crossings} 个点落在障碍里），先不显示这条线。\n请点「定位」刷新位置，或换个目的地再试。`)
       }
       return false
     }
