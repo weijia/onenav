@@ -548,9 +548,12 @@ export default function GolfNavApp() {
       const head = acc > 50
         ? `已按当前位置显示（精度约 ${acc} 米；桌面端通常只有百米级）`
         : `定位成功（精度约 ${acc} 米）`
-      setResult(dist > 2000
-        ? `${head}。\n当前位置距球场中心约 ${(dist / 1000).toFixed(1)} 公里，可切换洞号回到球场视野。`
-        : `${head}。`)
+      // 定位回调可能比"设目的地→点地图"晚到，别把刚起来的导航文案盖掉。
+      if (!navRef.current) {
+        setResult(dist > 2000
+          ? `${head}。\n当前位置距球场中心约 ${(dist / 1000).toFixed(1)} 公里，可切换洞号回到球场视野。`
+          : `${head}。`)
+      }
     } finally {
       locatingRef.current = false
     }
