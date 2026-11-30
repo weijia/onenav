@@ -1057,20 +1057,17 @@ export default function GolfNavApp() {
     syncMyPosition(from)
     if (!silent) {
       setResult(
-        `${warn ? `${warn}。\n` : ''}避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n路上会自动绕开水障碍、界外、沙坑等障碍`,
+        `${warn ? `${warn}。\n` : ''}避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n路上会自动绕开水障碍、界外、沙坑等障碍${roamingRef.current ? '\n（键盘漫游中：每走一步都会按新位置重算路线）' : ''}`,
       )
     }
     return true
   }
 
-  // 开始导航到某点：没在跟随时顺手打开跟随，保证走动能持续更新位置与路线。
+  // 开始导航到某点：GPS 跟随时顺手打开跟随，保证走动能持续更新位置与路线。
+  // 键盘漫游下位置由按键驱动（watch 回调在漫游期间本来就会被忽略），所以不退出漫游、
+  // 也不强开 GPS 跟随——两头同时抢位置来源才会导致"漫游时导航失败"。
   const startNav = (goal: Point, label: string) => {
-    if (!followingRef.current) enableFollow()
-    // 键盘漫游与真实定位冲突（漫游靠按键改位置），先退出漫游。
-    if (roamingRef.current) {
-      roamingRef.current = false
-      setRoaming(false)
-    }
+    if (!roamingRef.current && !followingRef.current) enableFollow()
     return computeNavRoute(goal, label)
   }
 
