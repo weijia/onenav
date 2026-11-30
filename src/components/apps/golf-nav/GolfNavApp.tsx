@@ -67,6 +67,22 @@ const COMPASS_ARROW = (h: number) => {
   const idx = ((Math.round(h / 45) % 8) + 8) % 8
   return ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'][idx]
 }
+// 方位名（8 向），用于「目的地在你哪一侧」的文案。
+const DIR8_LABELS = ['北', '东北', '东', '东南', '南', '西南', '西', '西北']
+const bearingLabel = (h: number) => DIR8_LABELS[((Math.round(h / 45) % 8) + 8) % 8]
+// 两点方位角（0=北，顺时针，度）。
+const bearingOf = (a: Point, b: Point) => {
+  const f1 = (a.lat * Math.PI) / 180
+  const f2 = (b.lat * Math.PI) / 180
+  const dl = ((b.lng - a.lng) * Math.PI) / 180
+  const y = Math.sin(dl) * Math.cos(f2)
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl)
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360
+}
+// 避障导航重算阈值（米）：位移超过这个距离才重算路线，避免 GPS 抖动导致频繁跑 A*。
+const NAV_RECOMPUTE_METERS = 12
+// 到达判定（米）。
+const NAV_ARRIVE_METERS = 8
 
 export default function GolfNavApp() {
   const { data: sharedData, loading: sharedLoading } = useSharedGolfData()
@@ -122,6 +138,24 @@ export default function GolfNavApp() {
   const followingRef = useRef(false)
   const watchIdRef = useRef<number | null>(null)
   const pausedByUserRef = useRef(false)
+  // 避障导航：目的地 + 导航中状态。位置持续更新时按位移阈值自动重算路线。
+  const [dest, setDest] = useState<Point | null>(null)
+  const [destName, setDestName] = useState('')
+  const [pickDest, setPickDest] = useState(false)
+  const [navActive, setNavActive] = useState(false)
+  const [navInfo, setNavInfo] = useState<{ remain: number; bearing: number; offRoute: boolean } | null>(null)
+  const destRef = useRef<Point | null>(null)
+  const destNameRef = useRef('')
+  const pickDestRef = useRef(false)
+  const navRef = useRef(false)
+  const lastRouteFromRef = useRef<Point | null>(null)
+  // 地图点击/要素点击回调在 initMap 注册一次，闭包会过期；统一走 ref 转发到最新实现。
+  const mapClickRef = useRef<(pt: Point) => void>(() => {})
+  const featureClickRef = useRef<(hit: any) => void>(() => {})
+  // 最近一次点击要素的时间戳（毫秒）：用于屏蔽同一次触摸产生的重复地图 click。
+  const featureTapRef = useRef(0)
+  // 单洞栅格缓存：findPath 每次会调用 3 次 ensureGrid，重新 buildGrid 开销大。
+  const gridCacheRef = useRef<{ hole: any; grid: any } | null>(null)
 
   // 当前应高亮的几何 id：选中的单个标注优先；否则聚焦分类时高亮该分类跨所有洞的全部区域
   const highlightIds = useMemo(() => {
@@ -161,7 +195,11 @@ export default function GolfNavApp() {
     if (!a) return
     const p = positionRef.current
     const h = roamingRef.current ? (deviceHeadingRef.current ?? headingRef.current) : undefined
-    a.setMarkers(p ? [myMarker(p, h)] : [])
+    const d = destRef.current
+    a.setMarkers([
+      ...(p ? [myMarker(p, h)] : []),
+      ...(d ? [{ id: 'dest', styleId: 'target', position: toBusinessPoint(d) }] : []),
+    ])
   }, [])
 
   // 统一绘制「我的位置」：me 标记始终在最前，extras 用于叠加击球建议的候选点
@@ -171,7 +209,12 @@ export default function GolfNavApp() {
     const a = adapterRef.current
     if (!a) return
     const h = roamingRef.current ? (deviceHeadingRef.current ?? headingRef.current) : undefined
-    a.setMarkers(p ? [myMarker(p, h), ...extras] : extras)
+    const d = destRef.current
+    a.setMarkers([
+      ...(p ? [myMarker(p, h)] : []),
+      ...(d ? [{ id: 'dest', styleId: 'target', position: toBusinessPoint(d) }] : []),
+      ...extras,
+    ])
   }, [])
 
   // ===== 手机方向（罗盘）=====
@@ -467,21 +510,19 @@ export default function GolfNavApp() {
         ...(routeRef.current ? [{ id: 'route', styleId: 'route', paths: routeRef.current.map(toBusinessPoint) }] : []),
       ])
       adapter.onClick((pt: Point) => {
-        // 只有键盘漫游模式下点地图才改当前位置，避免其它模式误触改点。
-        // 用 ref 读实时状态：回调在 initMap 里注册，闭包捕获的 roaming state 会过期。
-        if (!roamingRef.current) return
-        setPosition(pt)
-        syncMyPosition(pt)
-        setSelected(null)
-        setResult('已手动设置位置。')
+        // 回调在 initMap 里注册一次，闭包会过期：统一转发到最新的实现。
+        mapClickRef.current(pt)
       })
       adapter.onFeatureClick((hit: any) => {
-        setSelected(hit)
+        featureClickRef.current(hit)
       })
       // 初始化后立即应用当前高亮（选中标注或聚焦分类）
       adapter.setSelection(highlightIdsRef.current)
-      if (positionRef.current) {
-        adapter.setMarkers([myMarker(positionRef.current, roamingRef.current ? headingRef.current : undefined)])
+      {
+        const marks: any[] = []
+        if (positionRef.current) marks.push(myMarker(positionRef.current, roamingRef.current ? headingRef.current : undefined))
+        if (destRef.current) marks.push({ id: 'dest', styleId: 'target', position: toBusinessPoint(destRef.current) })
+        if (marks.length) adapter.setMarkers(marks)
       }
       // 用户手动拖拽或缩放地图后，暂停跟随的自动居中（标记仍随定位更新）；点「定位」/重新开启跟随恢复。
       const baseMap: any = (adapter as any).map
@@ -541,6 +582,9 @@ export default function GolfNavApp() {
   }, [])
 
   const ensureGrid = () => {
+    // 同一洞的球场几何不变，栅格按 currentHole 对象身份缓存；数据更新时 course 重建、身份变化自动失效。
+    const cached = gridCacheRef.current
+    if (cached && cached.hole === currentHole) return cached.grid
     const parts = [
       currentHole.tee, currentHole.green, ...currentHole.centerLine,
       ...(currentHole.features || []).flatMap((f: any) => [f.polygon, f.line, f.point].filter(Boolean)),
@@ -582,7 +626,9 @@ export default function GolfNavApp() {
       : course.bounds
     const bounds = [derived.south, derived.north, derived.west, derived.east].every(Number.isFinite)
       ? derived : course.bounds
-    return buildGrid(course, { resolutionMeters: 2, holeNumbers: [hole], bounds })
+    const grid = buildGrid(course, { resolutionMeters: 2, holeNumbers: [hole], bounds })
+    gridCacheRef.current = { hole: currentHole, grid }
+    return grid
   }
 
   const cellFor = (p: Point) => {
@@ -794,6 +840,146 @@ export default function GolfNavApp() {
     setResult(`路线已生成\n目标：${target === 'tee' ? '发球台' : '果岭'}\n折线距离约 ${dist.toFixed(0)} 米\n路线点数 ${pts.length}`)
   }
 
+  // ===== 避障导航（跟随中设目的地 → A* 绕障 → 位置变化自动重算）=====
+  // 标注中心点：点选标注列表/地图要素时，用其几何顶点均值作为目的地。
+  const featureCenter = (id: string): Point | null => {
+    const all: any[] = [...courseGeom.polygons, ...courseGeom.lines]
+    const g = all.find((x: any) => x.id === id)
+    if (!g || !Array.isArray(g.paths) || !g.paths.length) return null
+    const lat = g.paths.reduce((s: number, q: any) => s + Number(q.lat || 0), 0) / g.paths.length
+    const lng = g.paths.reduce((s: number, q: any) => s + Number(q.lng || 0), 0) / g.paths.length
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+    return { lat, lng }
+  }
+
+  // 停止导航：清目的地/路线/状态，重画图层（去掉路线）与标记（去掉目的地）。
+  const stopNav = (msg = '已停止避障导航。') => {
+    navRef.current = false
+    setNavActive(false)
+    setNavInfo(null)
+    destRef.current = null
+    setDest(null)
+    setDestName('')
+    lastRouteFromRef.current = null
+    routeRef.current = null
+    if (adapterRef.current) applyLines()
+    syncMyPosition(positionRef.current)
+    setResult(msg)
+  }
+
+  // 从当前位置到目的地算一条绕障路线。silent=true 用于跟随中的自动重算，不刷状态文案。
+  const computeNavRoute = (goal: Point, label: string, silent = false) => {
+    const from = positionRef.current
+    if (!from) {
+      if (!silent) setResult('请先点「定位」获取当前位置。')
+      return false
+    }
+    const g = ensureGrid()
+    const cellOf = (p: Point) => {
+      const c = worldToCell(g, p)
+      return snapToPassable(g, c.col, c.row) || c
+    }
+    const r = findPath(g, cellOf(from), cellOf(goal), { mode: 'walk' })
+    const bear = bearingOf(from, goal)
+    const straight = latLngDistance(from, goal)
+    if (!r.found) {
+      setNavInfo({ remain: straight, bearing: bear, offRoute: true })
+      if (!silent) {
+        setResult(`目的地「${label}」暂时到不了：中间被水域/界外等挡住。\n可换个目的地，或先走到起点附近再试。`)
+      }
+      return false
+    }
+    const pts = r.points.map((c: any) => cellToLatLng(g, c.col, c.row))
+    let dist = 0
+    for (let i = 1; i < pts.length; i++) dist += latLngDistance(pts[i - 1], pts[i])
+    // 到达判定：直线距离足够近就收尾
+    if (straight <= NAV_ARRIVE_METERS) {
+      stopNav(`已到达「${label}」附近，导航结束。`)
+      return true
+    }
+    routeRef.current = pts
+    applyLines()
+    destRef.current = goal
+    setDest(goal)
+    setDestName(label)
+    lastRouteFromRef.current = from
+    navRef.current = true
+    setNavActive(true)
+    setNavInfo({ remain: dist, bearing: bear, offRoute: false })
+    syncMyPosition(from)
+    if (!silent) {
+      setResult(`避障导航已开始\n目的地：${label}\n沿路线约 ${dist.toFixed(0)} 米，方向 ${bearingLabel(bear)}\n路上会自动绕开水障碍、界外、沙坑等障碍`)
+    }
+    return true
+  }
+
+  // 开始导航到某点：没在跟随时顺手打开跟随，保证走动能持续更新位置与路线。
+  const startNav = (goal: Point, label: string) => {
+    if (!followingRef.current) enableFollow()
+    // 键盘漫游与真实定位冲突（漫游靠按键改位置），先退出漫游。
+    if (roamingRef.current) {
+      roamingRef.current = false
+      setRoaming(false)
+    }
+    return computeNavRoute(goal, label)
+  }
+
+  // 目的地取点模式开关：打开后点地图（或点标注条目）即为目的地。
+  const armPickDest = () => {
+    const next = !pickDestRef.current
+    pickDestRef.current = next
+    setPickDest(next)
+    if (next) {
+      setSelected(null)
+      setResult('请在地图上点击设置目的地（也可点左侧标注条目）。再点一次「请点地图…」取消。')
+    } else {
+      setResult('已取消设置目的地。')
+    }
+  }
+
+  // 地图空白处点击：取目的地优先于漫游改点。
+  const handleMapClick = (pt: Point) => {
+    // 有的底图适配器点要素时不会抑制地图 click，同一触摸会先走要素回调；
+    // 刚点过要素的 500ms 内忽略地图 click，避免目的地被同一触点覆盖。
+    if (Date.now() - featureTapRef.current < 500) return
+    if (pickDestRef.current) {
+      pickDestRef.current = false
+      setPickDest(false)
+      startNav(pt, `地图点 ${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)}`)
+      return
+    }
+    if (!roamingRef.current) return
+    setPosition(pt)
+    syncMyPosition(pt)
+    setSelected(null)
+    setResult('已手动设置位置。')
+  }
+
+  // 点击标注要素：选中它；如果正在取目的地，就用该标注中心当目的地。
+  const handleFeatureClick = (hit: any) => {
+    featureTapRef.current = Date.now()
+    setSelected(hit)
+    if (!pickDestRef.current) return
+    const c = featureCenter(hit?.id)
+    if (!c) {
+      setResult('这个标注没有可用中心点，请直接点地图设置目的地。')
+      return
+    }
+    pickDestRef.current = false
+    setPickDest(false)
+    startNav(c, hit?.name || LABELS[hit?.featureType] || '所选标注')
+  }
+
+  // 跟随中位移超过阈值就重算路线（位置来自 watchPosition 的 state 更新）。
+  useEffect(() => {
+    if (!navActive || !dest) return
+    if (!position) return
+    const last = lastRouteFromRef.current
+    if (last && latLngDistance(last, position) < NAV_RECOMPUTE_METERS) return
+    computeNavRoute(dest, destNameRef.current || '目的地', true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [position, navActive, dest])
+
   const calculateShot = () => {
     if (!position) { setResult('请先点「定位」获取当前位置。'); return }
     const r = adviseShot(ensureGrid(), position, currentHole.green)
@@ -809,6 +995,8 @@ export default function GolfNavApp() {
     setHole(n)
     const h = course.holes.find((x: any) => x.number === n) || course.holes[0]
     routeRef.current = null
+    // 换洞后原目的地/路线已不属于当前球洞，直接结束导航。
+    if (navRef.current) stopNav()
     setSelected(null)
     if (adapterRef.current) applyLines()
     syncMyPosition(position)
@@ -816,6 +1004,14 @@ export default function GolfNavApp() {
     centerOn({ lat: (tee.lat + green.lat) / 2, lng: (tee.lng + green.lng) / 2 })
     setResult(`已切换到第 ${n} 洞。`)
   }
+
+  // 回调与实时状态同步：initMap 注册的点击回调、导航 effect 都读这些 ref，避免闭包过期。
+  mapClickRef.current = handleMapClick
+  featureClickRef.current = handleFeatureClick
+  destRef.current = dest
+  destNameRef.current = destName
+  pickDestRef.current = pickDest
+  navRef.current = navActive
 
   return (
     <div className="flex flex-col gap-3 p-4 h-full text-slate-800">
@@ -832,6 +1028,19 @@ export default function GolfNavApp() {
           className={`rounded px-3 py-1 shadow-sm ${following ? 'bg-emerald-600 text-white ring-1 ring-emerald-300' : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'}`}
           title="持续跟随当前位置：地图只平移、不改变缩放。手动拖图或缩放后会暂停自动居中，点「定位」恢复"
         >{following ? '📍 跟随中' : '📍 跟随'}</button>
+        {navActive ? (
+          <button
+            onClick={() => stopNav()}
+            className="rounded px-3 py-1 shadow-sm bg-rose-600 text-white ring-1 ring-rose-300"
+            title="结束当前避障导航并清除路线"
+          >■ 停止导航</button>
+        ) : (
+          <button
+            onClick={armPickDest}
+            className={`rounded px-3 py-1 shadow-sm ${pickDest ? 'bg-amber-500 text-white ring-1 ring-amber-300' : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'}`}
+            title="点地图（或标注条目）设为目的地，自动绕障导航；跟随中边走边更新路线"
+          >{pickDest ? '🎯 请点地图…' : '🎯 设目的地'}</button>
+        )}
         <button
           onClick={toggleRoaming}
           className={`rounded px-3 py-1 shadow-sm ${roaming ? 'bg-sky-600 text-white ring-1 ring-sky-300' : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'}`}
@@ -1019,6 +1228,7 @@ export default function GolfNavApp() {
               <label className="block text-sm"><input type="radio" name="gtarget" checked={target === 'green'} onChange={() => setTarget('green')} /> 果岭</label>
               <label className="block text-sm"><input type="radio" name="gtarget" checked={target === 'tee'} onChange={() => setTarget('tee')} /> 发球台</label>
               <button onClick={calculateRoute} className="mt-2 w-full rounded bg-emerald-600 px-3 py-1 text-white">计算路线</button>
+              <p className="mt-1 text-[11px] leading-relaxed opacity-60">要走别处就点上方「🎯 设目的地」再点地图，边跟随边自动重算绕障路线。</p>
             </div>
           )}
           {mode === 'shot' && (
@@ -1030,6 +1240,18 @@ export default function GolfNavApp() {
         </div>
         {/* 地图区：外层 relative 提供定位上下文；地图本身 overflow-hidden，浮层挂外层避免被裁切 */}
         <div className="order-1 md:order-2 relative flex-1 min-w-0 min-h-[420px]">
+          {/* 取目的地提示：不拦截触摸，只做视觉提示 */}
+          {pickDest && (
+            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[640] rounded-full bg-amber-500/95 px-3 py-1 text-xs text-white shadow">
+              点击地图设置目的地
+            </div>
+          )}
+          {navActive && navInfo && (
+            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-[640] rounded-lg bg-emerald-600/95 px-3 py-1.5 text-xs text-white shadow">
+              目的地 {destName || '自定义点'} · 沿路线剩余约 {navInfo.remain.toFixed(0)} 米 · 方向 {bearingLabel(navInfo.bearing)}
+              {navInfo.offRoute ? ' · 暂时无可行路线' : ''}
+            </div>
+          )}
           {/* 数据同步组入口（appId: golf）——与球场地图页保持一致的右上角范式 */}
           <button
             onClick={() => setSyncOpen((v) => !v)}
