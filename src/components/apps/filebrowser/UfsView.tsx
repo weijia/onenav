@@ -18,6 +18,7 @@ import {
   Folder,
   FolderOpen,
   Hash,
+  Package,
   Plug,
   RefreshCw,
   Search,
@@ -26,7 +27,25 @@ import {
 } from 'lucide-react'
 import { formatCount, formatMtime, formatSize } from './format'
 import { UserTagChip, TagEditorModal } from './tag-ui'
-import { buildUfsTree, filterUfsTree, sourceLabel, type UfsBuildStats, type UfsTreeNode } from './ufsTree'
+import {
+  buildUfsTree,
+  filterUfsTree,
+  sourceLabel,
+  type UfsBuildStats,
+  type UfsSource,
+  type UfsTreeNode,
+} from './ufsTree'
+import {
+  buildCopyIndex,
+  copyBadgeOf,
+  readAllCopies,
+  readDriveTargets,
+  volumeFileKey,
+  type CopyIndex,
+  type CopyRecord,
+  type DriveTarget,
+} from './copies'
+import { CopyModal } from './CopyModal'
 import {
   UFS_ROOT,
   deleteUfsBundle,
@@ -104,6 +123,10 @@ export default function UfsView({
   const [confirmRemove, setConfirmRemove] = useState<{ path: string; name: string } | null>(null)
   const [removing, setRemoving] = useState(false)
 
+  // 副本：与 zip-browser 同一个 /copies 事实源；只读，读不到就静默当作「没有副本」
+  const [copies, setCopies] = useState<{ index: CopyIndex; drives: Map<string, DriveTarget> } | null>(null)
+  const [copyPanel, setCopyPanel] = useState<{ title: string; subtitle?: string; records: CopyRecord[] } | null>(null)
+
   const setBundleTags = useCallback((bundlePath: string, map: Record<string, string[]>) => {
     tagsRef.current = { ...tagsRef.current, [bundlePath]: map }
     setBundleTagsState(tagsRef.current)
@@ -171,6 +194,29 @@ export default function UfsView({
   useEffect(() => {
     void loadYears()
   }, [loadYears, reloadSignal])
+
+  // 读副本事实（/copies + /drive-registry）。失败不打断浏览：只是没有徽标。
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      try {
+        const ready = await waitUfsReady()
+        if (!alive || !ready) return
+        const [{ records }, drives] = await Promise.all([readAllCopies(), readDriveTargets()])
+        if (!alive) return
+        const map = new Map<string, DriveTarget>()
+        for (const entry of drives) map.set(entry.dir, entry)
+        setCopies({ index: buildCopyIndex(records), drives: map })
+      } catch (e) {
+        if (!alive) return
+        console.warn('[ufs] 读取副本失败:', e)
+        setCopies(null)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [reloadSignal])
 
   // 首次拿到年份：自动展开最新一年并读它的快照。
   // 缓存先到时同步组可能还没好：等就绪再读，避免把「还在连」报成错误。
@@ -260,6 +306,31 @@ export default function UfsView({
       })
     },
     [setBundleTags],
+  )
+
+  // 快照级副本面板：树没展开就先读一遍 bundle，只为算 fileKey
+  const openBundleCopies = useCallback(
+    async (card: UfsBundleCard) => {
+      try {
+        let root = trees[card.bundlePath]?.root
+        let source = card.source
+        if (!root) {
+          const bundle = await readUfsBundle(card.bundlePath)
+          const built = buildUfsTree(bundle.nodes, bundle.meta || card)
+          root = built.root
+          source = bundle.meta?.source || card.source
+        }
+        const records = collectBundleCopies(root, source, copies?.index)
+        setCopyPanel({
+          title: `副本 · ${card.name}`,
+          subtitle: records.length ? `${records.length} 条副本记录` : '这份快照里的文件还没有副本记录',
+          records,
+        })
+      } catch (e) {
+        setWriteError(`读取副本失败：${errorText(e)}`)
+      }
+    },
+    [trees, copies],
   )
 
   // 移出 UFS：删这一份快照文件，刷新该年与年份统计
@@ -508,6 +579,8 @@ export default function UfsView({
                           : nameHit || treeHit || (!!tagFilter && !tree?.root)
                       if (!visible) return null
                       const rootTags = cardTags[''] || []
+                      const cardCopies =
+                        tree?.root && copies ? collectBundleCopies(tree.root, card.source, copies.index) : []
                       return (
                         <div
                           key={card.bundlePath}
@@ -550,6 +623,17 @@ export default function UfsView({
                               </span>
                             )}
                             <span className="ml-auto shrink-0 flex items-center gap-1">
+                              {cardCopies.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void openBundleCopies(card)}
+                                  title={`这份快照有 ${cardCopies.length} 条副本记录，点击看远端目录`}
+                                  className="flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px] leading-none bg-emerald-500/15 text-emerald-200/80 hover:bg-emerald-500/25"
+                                >
+                                  <Package className="w-3 h-3" />
+                                  副本 {cardCopies.length}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void openTagEditor(card, '')}
@@ -629,6 +713,15 @@ export default function UfsView({
                                     })
                                   }}
                                   broken={tree.broken}
+                                  source={card.source}
+                                  copyIndex={copies?.index}
+                                  onOpenCopies={(fileKey, name, records) =>
+                                    setCopyPanel({
+                                      title: `副本 · ${name}`,
+                                      subtitle: `${records.length} 条副本记录`,
+                                      records,
+                                    })
+                                  }
                                 />
                               )}
                             </div>
@@ -652,6 +745,16 @@ export default function UfsView({
         <div className="text-white/30 text-xs">
           搜索 / 标签筛选只覆盖快照名与已展开的树；未展开且名字不匹配的快照已临时隐藏。
         </div>
+      )}
+
+      {copyPanel && (
+        <CopyModal
+          title={copyPanel.title}
+          subtitle={copyPanel.subtitle}
+          records={copyPanel.records}
+          drives={copies?.drives || new Map()}
+          onClose={() => setCopyPanel(null)}
+        />
       )}
 
       <TagEditorModal
@@ -755,6 +858,9 @@ function SnapshotTree({
   onTagClick,
   onEditTags,
   broken,
+  source,
+  copyIndex,
+  onOpenCopies,
 }: {
   root: UfsTreeNode | null
   tags: Record<string, string[]>
@@ -764,6 +870,9 @@ function SnapshotTree({
   onTagClick: (tag: string) => void
   onEditTags: (rel: string, current: string[]) => void
   broken?: number
+  source?: UfsSource
+  copyIndex?: CopyIndex
+  onOpenCopies?: (fileKey: string, name: string, records: CopyRecord[]) => void
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({})
 
@@ -794,6 +903,9 @@ function SnapshotTree({
         tagFilter={tagFilter}
         onTagClick={onTagClick}
         onEditTags={onEditTags}
+        source={source}
+        copyIndex={copyIndex}
+        onOpenCopies={onOpenCopies}
       />
     </div>
   )
@@ -813,6 +925,33 @@ function shortHash(hash: string): string {
   return hex.slice(0, 10)
 }
 
+/** 某份快照里所有「有副本的文件」记录（按 fileKey 归集，供快照级面板） */
+function collectBundleCopies(
+  root: UfsTreeNode,
+  source: UfsSource | undefined,
+  index: CopyIndex | undefined,
+): CopyRecord[] {
+  if (!index) return []
+  const out: CopyRecord[] = []
+  const seen = new Set<string>()
+  const walk = (node: UfsTreeNode) => {
+    if (node.type === 'file') {
+      const fileKey = volumeFileKey(source, node.rel)
+      if (fileKey) {
+        for (const record of index.byFileKey.get(fileKey) || []) {
+          if (seen.has(record.id)) continue
+          seen.add(record.id)
+          out.push(record)
+        }
+      }
+      return
+    }
+    for (const child of node.children) walk(child)
+  }
+  walk(root)
+  return out
+}
+
 function Row({
   node,
   depth,
@@ -823,6 +962,9 @@ function Row({
   tagFilter,
   onTagClick,
   onEditTags,
+  source,
+  copyIndex,
+  onOpenCopies,
 }: {
   node: UfsTreeNode
   depth: number
@@ -833,6 +975,9 @@ function Row({
   tagFilter: string | null
   onTagClick: (tag: string) => void
   onEditTags: (rel: string, current: string[]) => void
+  source?: UfsSource
+  copyIndex?: CopyIndex
+  onOpenCopies?: (fileKey: string, name: string, records: CopyRecord[]) => void
 }) {
   const [shown, setShown] = useState(PAGE)
   const [copied, setCopied] = useState(false)
@@ -841,6 +986,9 @@ function Row({
   const opened = forceOpen || isOpenRel(open, node.rel)
   const indent = { paddingLeft: `${depth * 14 + 8}px` }
   const mtime = formatMtime(node.mtime)
+  const fileKey = node.type === 'file' ? volumeFileKey(source, node.rel) : ''
+  const ownCopies = fileKey && copyIndex ? copyIndex.byFileKey.get(fileKey) : undefined
+  const badge = copyBadgeOf(ownCopies)
 
   const copyHash = async () => {
     if (!node.hash) return
@@ -904,6 +1052,27 @@ function Row({
               </span>
             )}
           </span>
+        )}
+
+        {badge && fileKey && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenCopies?.(fileKey, node.name, ownCopies || [])
+            }}
+            title={`${badge.title}\n点击查看远端目录`}
+            className={`shrink-0 flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px] leading-none whitespace-nowrap ${
+              badge.status === 'conflict' || badge.status === 'failed'
+                ? 'bg-amber-500/20 text-amber-200/90 hover:bg-amber-500/30'
+                : badge.status === 'active'
+                  ? 'bg-emerald-500/15 text-emerald-200/80 hover:bg-emerald-500/25'
+                  : 'bg-white/5 text-white/40 hover:bg-white/10'
+            }`}
+          >
+            <Package className="w-3 h-3" />
+            {badge.label}
+          </button>
         )}
 
         {node.type === 'file' && node.hash && (
@@ -973,6 +1142,9 @@ function Row({
               tagFilter={tagFilter}
               onTagClick={onTagClick}
               onEditTags={onEditTags}
+              source={source}
+              copyIndex={copyIndex}
+              onOpenCopies={onOpenCopies}
             />
           ))}
           {node.children.length > shown && (

@@ -1,0 +1,436 @@
+// 副本读取层（浏览器侧）：读与 zip-browser 同一套 `/copies/` 事实。
+//
+//   /copies/<targetKey>/<年>/copies-<stamp>.json
+//     { v:1, kind:'copy-batch', at, runId, host, targetId, records:[ CopyRecord, ... ] }
+//
+// 读法：枚举目标目录 → 跨年枚举 → 片名升序 → 重放，按 id 去重。
+// 这里只读，不写：副本由 zip-browser 发布时写入，oneNAV 只用来在文件行上标徽标。
+//
+// 与 zip-browser/web/copy-store.js 的字段口径逐字对齐：
+//   fileKey = vol:<volumeId>/<source.rel>/<node.rel>；remotePath = <年>/<bundleKey>/<rel>
+//   URL 不入库，显示时按网盘登记（/drive-registry.json）现拼。
+
+import { getDirStructGroup } from '@/lib/dir-struct-group'
+import { isRemoteStorageAuthError } from '@/lib/remotestorage-connection'
+import { RsAuthError, RsNotConnectedError } from './fetch'
+import { normalizeRel, ufsTagKey, type UfsNode, type UfsSource } from './ufsTree'
+import { safeKey } from './sharded-tags'
+
+export const COPIES_ROOT = '/copies'
+export const DRIVE_REGISTRY = '/drive-registry.json'
+
+export type CopyStatus = 'active' | 'skipped' | 'conflict' | 'missing' | 'deleted' | 'failed'
+
+export interface CopyRecord {
+  v?: number
+  kind?: string
+  id: string
+  fileKey: string
+  contentHash: string
+  size?: number
+  targetId: string
+  targetKind?: string
+  remoteDir?: string
+  remoteName?: string
+  remotePath: string
+  runId?: string
+  publishedAt?: number
+  status?: CopyStatus
+  verifiedAt?: number
+}
+
+/** 网盘登记里显示 URL 需要的字段（只读） */
+export interface DriveTarget {
+  dir: string
+  name?: string
+  url?: string
+  remotePath?: string
+  backend?: string
+}
+
+interface GroupPromisesFs {
+  readFile(path: string, encoding?: string): Promise<any>
+  readdir(path: string): Promise<any[]>
+}
+
+function getFs(): GroupPromisesFs {
+  const group = getDirStructGroup()
+  const p = (group as any)?.fs?.promises as GroupPromisesFs | undefined
+  if (!p) throw new RsNotConnectedError()
+  return p
+}
+
+function isMissing(err: unknown): boolean {
+  const e = err as any
+  return e?.code === 'ENOENT' || /ENOENT|no such file|not exist|不存在/i.test(String(e?.message || e))
+}
+
+async function readText(fs: GroupPromisesFs, path: string): Promise<string> {
+  const data = await fs.readFile(path, 'utf-8')
+  if (typeof data === 'string') return data
+  if (data && typeof data.text === 'function') return await data.text()
+  if (data instanceof ArrayBuffer) return new TextDecoder('utf-8').decode(new Uint8Array(data))
+  if (ArrayBuffer.isView(data)) return new TextDecoder('utf-8').decode(data as any)
+  return String(data ?? '')
+}
+
+async function listNames(fs: GroupPromisesFs, dir: string): Promise<string[]> {
+  let entries: any[] = []
+  for (const d of [dir, `${dir}/`]) {
+    try {
+      const list = await fs.readdir(d)
+      if (list.length > 0) {
+        entries = list
+        break
+      }
+    } catch (e) {
+      if (isMissing(e)) continue
+      throw e
+    }
+  }
+  return entries
+    .map((e) => (typeof e === 'string' ? e : String((e as any)?.name ?? e)))
+    .map((name) => name.replace(/^\.\//, ''))
+}
+
+/** contentHash 统一成裸小写十六进制（与 zip-browser 一致） */
+export function normalizeHash(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .replace(/^sha256:/i, '')
+    .toLowerCase()
+}
+
+/**
+ * UFS bundle 源 + 节点 rel → fileKey，与 zip-browser volumeFileKey 同公式。
+ * zip 源不参与发布，返回空串。
+ */
+export function volumeFileKey(source: UfsSource | undefined | null, nodeRel: string): string {
+  const kind = String(source?.kind || '')
+  const rel = normalizeRel(nodeRel)
+  if (kind === 'volume') {
+    const volumeId = String(source?.volumeId || '')
+    if (!volumeId) return ''
+    const base = normalizeRel(source?.rel)
+    return `vol:${volumeId}/${base ? `${base}/` : ''}${rel}`.replace(/\/+$/, '')
+  }
+  if (kind === 'local' && source?.path) {
+    const base = String(source.path).replace(/[\\/]+$/, '')
+    return `local:pc:${base}${rel ? `/${rel}` : ''}`
+  }
+  return ''
+}
+
+/** 紧凑 SHA-1（浏览器可用，无依赖），用于 bundle 内容指纹 */
+export function sha1Hex(value: string): string {
+  const bytes = new TextEncoder().encode(String(value ?? ''))
+  const total = (((bytes.length + 8) >> 6) + 1) * 64
+  const buffer = new Uint8Array(total)
+  buffer.set(bytes)
+  buffer[bytes.length] = 0x80
+  const view = new DataView(buffer.buffer)
+  const bits = bytes.length * 8
+  view.setUint32(total - 8, Math.floor(bits / 0x100000000))
+  view.setUint32(total - 4, bits >>> 0)
+
+  let h0 = 0x67452301
+  let h1 = 0xefcdab89
+  let h2 = 0x98badcfe
+  let h3 = 0x10325476
+  let h4 = 0xc3d2e1f0
+  const rotl = (x: number, n: number) => ((x << n) | (x >>> (32 - n))) >>> 0
+  const w = new Uint32Array(80)
+
+  for (let offset = 0; offset < total; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4)
+    for (let i = 16; i < 80; i += 1) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+    let a = h0
+    let b = h1
+    let c = h2
+    let d = h3
+    let e = h4
+    for (let i = 0; i < 80; i += 1) {
+      let f: number
+      let k: number
+      if (i < 20) {
+        f = (b & c) | (~b & d)
+        k = 0x5a827999
+      } else if (i < 40) {
+        f = b ^ c ^ d
+        k = 0x6ed9eba1
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d)
+        k = 0x8f1bbcdc
+      } else {
+        f = b ^ c ^ d
+        k = 0xca62c1d6
+      }
+      const next = (rotl(a, 5) + f + e + k + w[i]) >>> 0
+      e = d
+      d = c
+      c = rotl(b, 30)
+      b = a
+      a = next
+    }
+    h0 = (h0 + a) >>> 0
+    h1 = (h1 + b) >>> 0
+    h2 = (h2 + c) >>> 0
+    h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0
+  }
+  return [h0, h1, h2, h3, h4].map((v) => v.toString(16).padStart(8, '0')).join('')
+}
+
+/** bundle 内容指纹：按 rel 排序后对 rel\0size\0mtime 求 SHA-1（与 zip-browser 同算法） */
+export function manifestDigest(nodes: UfsNode[] = []): string {
+  const rows = (Array.isArray(nodes) ? nodes : [])
+    .filter((node) => node && node.type === 'file')
+    .map((node) => `${normalizeRel(node.rel)}\u0000${Number(node.size) || 0}\u0000${Number(node.mtime) || 0}`)
+    .sort()
+  return sha1Hex(rows.join('\n'))
+}
+
+/** 发布用 bundleKey：标签 key + 内容指纹前 8 位；内容变了就是新 bundleKey */
+export function bundleKeyFor(bundleId: string, nodes: UfsNode[]): string {
+  return `${ufsTagKey(bundleId)}-${manifestDigest(nodes).slice(0, 8)}`
+}
+
+export interface CopyIndex {
+  byId: Map<string, CopyRecord>
+  byFileKey: Map<string, CopyRecord[]>
+  byRemote: Map<string, CopyRecord>
+}
+
+export function buildCopyIndex(records: CopyRecord[] = []): CopyIndex {
+  const byId = new Map<string, CopyRecord>()
+  for (const record of records) {
+    if (!record?.id) continue
+    const previous = byId.get(record.id)
+    if (previous && Number(previous.publishedAt) > Number(record.publishedAt)) continue
+    byId.set(record.id, record)
+  }
+  const byFileKey = new Map<string, CopyRecord[]>()
+  const byRemote = new Map<string, CopyRecord>()
+  for (const record of byId.values()) {
+    const list = byFileKey.get(record.fileKey) || []
+    list.push(record)
+    byFileKey.set(record.fileKey, list)
+    byRemote.set(`${record.targetId}\u0000${record.remotePath}`, record)
+  }
+  return { byId, byFileKey, byRemote }
+}
+
+/** 列出 /copies 下的目标目录名（= safeKey(targetId)） */
+export async function listCopyTargets(): Promise<string[]> {
+  let fs: GroupPromisesFs
+  try {
+    fs = getFs()
+  } catch (e) {
+    if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
+    throw e
+  }
+  try {
+    const names = await listNames(fs, COPIES_ROOT)
+    return names.filter((name) => !name.startsWith('.'))
+  } catch (e) {
+    if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
+    if (isMissing(e)) return []
+    throw e
+  }
+}
+
+/** 读某目标的全部副本记录（跨年枚举、片名升序） */
+export async function readCopyRecords(targetKey: string): Promise<CopyRecord[]> {
+  const fs = getFs()
+  const root = `${COPIES_ROOT}/${targetKey}`
+  const out: CopyRecord[] = []
+  let years: string[] = []
+  try {
+    years = (await listNames(fs, root)).filter((n) => /^\d{4}$/.test(n)).sort()
+  } catch (e) {
+    if (isMissing(e)) return []
+    throw e
+  }
+  for (const year of years) {
+    let names: string[] = []
+    try {
+      names = (await listNames(fs, `${root}/${year}`)).filter((n) => /^copies-.*\.json$/i.test(n)).sort()
+    } catch (e) {
+      if (isMissing(e)) continue
+      throw e
+    }
+    for (const name of names) {
+      try {
+        const doc = JSON.parse(await readText(fs, `${root}/${year}/${name}`))
+        const records = Array.isArray(doc?.records) ? doc.records : []
+        for (const raw of records) {
+          if (!raw || typeof raw !== 'object') continue
+          const record = raw as CopyRecord
+          if (!record.fileKey || !record.remotePath || !record.id) continue
+          out.push(record)
+        }
+      } catch (e) {
+        if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
+        // 单个片损坏不影响其它片
+        console.warn('[copies] 副本片解析失败:', targetKey, year, name, e)
+      }
+    }
+  }
+  return out
+}
+
+/** 读所有目标的副本记录 + 目标名映射（目标目录名 → targetId） */
+export async function readAllCopies(): Promise<{
+  records: CopyRecord[]
+  targets: Map<string, string>
+}> {
+  const targets = new Map<string, string>()
+  const records: CopyRecord[] = []
+  for (const key of await listCopyTargets()) {
+    const list = await readCopyRecords(key)
+    for (const record of list) {
+      targets.set(safeKey(record.targetId), record.targetId)
+      records.push(record)
+    }
+    if (!targets.has(key) && list.length === 0) targets.set(key, key)
+  }
+  return { records, targets }
+}
+
+/** 读网盘登记（只取显示 URL 需要的字段）；失败返回空数组 */
+export async function readDriveTargets(): Promise<DriveTarget[]> {
+  try {
+    const fs = getFs()
+    const doc = JSON.parse(await readText(fs, DRIVE_REGISTRY))
+    const list = Array.isArray(doc?.targets) ? doc.targets : []
+    return list
+      .filter((t: any) => t && typeof t.dir === 'string' && t.dir)
+      .map((t: any) => ({
+        dir: String(t.dir),
+        name: typeof t.name === 'string' ? t.name : '',
+        url: typeof t.url === 'string' ? t.url : '',
+        remotePath: typeof t.remotePath === 'string' ? t.remotePath : '',
+        backend: typeof t.backend === 'string' ? t.backend : '',
+      }))
+  } catch {
+    return []
+  }
+}
+
+/** 派生远端 URL（与 zip-browser remoteUrlFor 同规则），只用于显示 */
+export function remoteUrlFor(entry: DriveTarget | undefined | null, remotePath: string): string {
+  const base = String(entry?.url || '').replace(/[\\/]+$/, '')
+  if (!base) return ''
+  const clean = normalizeRel(remotePath)
+  if (!clean) return ''
+  let root = base
+  try {
+    const parsed = new URL(base)
+    const basePath = parsed.pathname.replace(/\/+$/, '')
+    const remote = String(entry?.remotePath || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/?/, '/')
+      .replace(/\/+$/, '')
+    if (remote && !(basePath === remote || basePath.endsWith(remote))) root = `${base}${remote}`
+  } catch {
+    return ''
+  }
+  let prefix = ''
+  try {
+    const pathname = new URL(root).pathname.replace(/\/+$/, '')
+    prefix = pathname.endsWith('/public') ? '' : '/public'
+  } catch {
+    return ''
+  }
+  const encoded = clean.split('/').map((part) => encodeURIComponent(part)).join('/')
+  return `${root}${prefix}/${encoded}`
+}
+
+/** 远端目录树（读时聚合，不在数据组里落盘） */
+export interface RemoteNode {
+  name: string
+  path: string
+  dirs: RemoteNode[]
+  files: CopyRecord[]
+}
+
+/**
+ * 把一组副本记录按 remotePath 聚合成目录树。
+ * 返回虚拟根（path 为空），只含实际存在的层级——空目录不存在，因此不需要目录记录。
+ */
+export function buildRemoteTree(records: CopyRecord[]): RemoteNode {
+  const root: RemoteNode = { name: '', path: '', dirs: [], files: [] }
+  const dirMap = new Map<string, RemoteNode>([['', root]])
+
+  const ensureDir = (path: string): RemoteNode => {
+    const existing = dirMap.get(path)
+    if (existing) return existing
+    const parts = path.split('/')
+    const parentPath = parts.slice(0, -1).join('/')
+    const parent = parentPath ? ensureDir(parentPath) : root
+    const dir: RemoteNode = { name: parts[parts.length - 1], path, dirs: [], files: [] }
+    dirMap.set(path, dir)
+    parent.dirs.push(dir)
+    return dir
+  }
+
+  for (const record of records) {
+    const clean = normalizeRel(record.remotePath)
+    if (!clean) continue
+    const dirPath = clean.split('/').slice(0, -1).join('/')
+    const dir = dirPath ? ensureDir(dirPath) : root
+    dir.files.push(record)
+  }
+
+  const sortRec = (node: RemoteNode) => {
+    node.dirs.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+    node.files.sort((a, b) => (a.remoteName || a.remotePath).localeCompare(b.remoteName || b.remotePath, 'zh-CN', {
+      numeric: true,
+    }))
+    for (const d of node.dirs) sortRec(d)
+  }
+  sortRec(root)
+  return root
+}
+
+/** 徽标文案：优先显示 active 数，其余状态单独提示 */
+export function copyBadgeOf(records: CopyRecord[] | undefined): {
+  count: number
+  status: CopyStatus | null
+  label: string
+  title: string
+} | null {
+  if (!records || records.length === 0) return null
+  const active = records.filter((r) => (r.status || 'active') === 'active')
+  const bad = records.find((r) => r.status === 'conflict' || r.status === 'failed')
+  const targets = new Set(records.map((r) => r.targetId))
+  const status: CopyStatus | null = bad ? (bad.status as CopyStatus) : active.length ? 'active' : records[0].status || 'active'
+  const label = bad ? (bad.status === 'conflict' ? '冲突' : '失败') : `副本 ${records.length}`
+  const title = [
+    `${records.length} 条副本记录 · ${targets.size} 个目标`,
+    ...records.map((r) => `${statusText(r.status)} ${r.remotePath}`),
+  ].join('\n')
+  return { count: records.length, status, label, title }
+}
+
+export function statusText(status?: CopyStatus | string): string {
+  switch (status) {
+    case 'active':
+      return '已发布'
+    case 'skipped':
+      return '已存在'
+    case 'conflict':
+      return '冲突'
+    case 'missing':
+      return '远端缺失'
+    case 'deleted':
+      return '已删除'
+    case 'failed':
+      return '失败'
+    default:
+      return String(status || '未知')
+  }
+}
+
+export { safeKey }
