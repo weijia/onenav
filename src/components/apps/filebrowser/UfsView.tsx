@@ -715,7 +715,7 @@ export default function UfsView({
                                   broken={tree.broken}
                                   source={card.source}
                                   copyIndex={copies?.index}
-                                  onOpenCopies={(fileKey, name, records) =>
+                                  onOpenCopies={(_fileKey, name, records) =>
                                     setCopyPanel({
                                       title: `副本 · ${name}`,
                                       subtitle: `${records.length} 条副本记录`,
