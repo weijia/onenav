@@ -125,6 +125,7 @@ export default function UfsView({
 
   // 副本：与 zip-browser 同一个 /copies 事实源；只读，读不到就静默当作「没有副本」
   const [copies, setCopies] = useState<{ index: CopyIndex; drives: Map<string, DriveTarget> } | null>(null)
+  const [copyInfo, setCopyInfo] = useState<{ records: number; targets: number; error?: string } | null>(null)
   const [copyPanel, setCopyPanel] = useState<{ title: string; subtitle?: string; records: CopyRecord[] } | null>(null)
 
   const setBundleTags = useCallback((bundlePath: string, map: Record<string, string[]>) => {
@@ -201,16 +202,23 @@ export default function UfsView({
     void (async () => {
       try {
         const ready = await waitUfsReady()
-        if (!alive || !ready) return
+        if (!alive) return
+        if (!ready) {
+          setCopyInfo({ records: 0, targets: 0, error: '同步组未就绪，未读取副本' })
+          return
+        }
         const [{ records }, drives] = await Promise.all([readAllCopies(), readDriveTargets()])
         if (!alive) return
         const map = new Map<string, DriveTarget>()
         for (const entry of drives) map.set(entry.dir, entry)
-        setCopies({ index: buildCopyIndex(records), drives: map })
+        const index = buildCopyIndex(records)
+        setCopies({ index, drives: map })
+        setCopyInfo({ records: records.length, targets: new Set(records.map((r) => r.targetId)).size })
       } catch (e) {
         if (!alive) return
         console.warn('[ufs] 读取副本失败:', e)
         setCopies(null)
+        setCopyInfo({ records: 0, targets: 0, error: errorText(e) })
       }
     })()
     return () => {
@@ -417,6 +425,20 @@ export default function UfsView({
               清除筛选
             </button>
           )}
+        </div>
+      )}
+
+      {copyInfo?.error && (
+        <div className="text-white/30 text-[11px]">副本：{copyInfo.error}</div>
+      )}
+      {copyInfo && !copyInfo.error && copyInfo.records === 0 && (
+        <div className="text-white/30 text-[11px]">
+          /copies 暂无副本记录（旧副本记在 selection.json；用新版 zip-browser 发布一次后才会出现在这里）
+        </div>
+      )}
+      {copyInfo && !copyInfo.error && copyInfo.records > 0 && (
+        <div className="text-white/30 text-[11px]">
+          副本：{copyInfo.records} 条记录 · {copyInfo.targets} 个目标（文件行显示徽标，点开看远端目录）
         </div>
       )}
 
