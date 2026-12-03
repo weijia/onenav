@@ -24,17 +24,12 @@ import {
   ensureDataGroup as libEnsureDataGroup,
   DATA_GROUP_PREFERENCE_PREFIX,
 } from 'zen-fs-config'
-import { registerIndexedDBInodeAlloc } from './idb-inode-alloc'
 import type {
   AppDataGroup,
   DataGroupCandidate as LibDataGroupCandidate,
   DataGroupSource,
   EnsureDataGroupResult as LibEnsureDataGroupResult,
 } from 'zen-fs-config'
-
-// 数据组的本地库可能在同步面板打开之前就被创建（例如页面加载时挂载已有组），
-// 所以这里在模块加载阶段就完成覆盖注册，而不是等到 registerFsConfigBackends()。
-registerIndexedDBInodeAlloc()
 
 let registered = false
 
@@ -154,9 +149,8 @@ export function registerFsConfigBackends(): void {
   if (registered) return
   registered = true
 
-  // 本地 IndexedDB：覆盖内置工厂，给 StoreFS 补上 allocId（发号不再依赖内存索引，
-  // 从根上避免 inode 撞号把目录表写成文件）。详见 idb-inode-alloc.ts。
-  registerIndexedDBInodeAlloc()
+  // 本地 IndexedDB：发号防护（StoreFS allocId + 持久化 ino 高水位）已内置在
+  // zen-fs-config 0.11.1 的 IndexedDB 后端工厂里，应用层不再覆盖注册。
 
   // GitHub：与 Gitee 同理，内置工厂的变量式 import 在 Vite 打包后无法解析。用
   // 字面量 import 让 Vite 收进 chunk，并按内置 GitHub 注册的语义覆盖同一 type。
