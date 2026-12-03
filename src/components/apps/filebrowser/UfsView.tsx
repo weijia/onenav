@@ -65,7 +65,8 @@ import {
   type UfsYearRow,
 } from './ufs'
 import { readUfsYearsCache, writeUfsYearsCache } from './cache'
-import { isDirStructGroupReady, onDirStructGroupChange } from '@/lib/dir-struct-group'
+import { isDirStructGroupReady, onDirStructGroupChange, DIR_STRUCT_APP_ID, getDirStructGroup } from '@/lib/dir-struct-group'
+import { deleteDataGroupLocalStore } from 'zen-fs-config'
 
 const TAG_MAP_EMPTY: Record<string, string[]> = {}
 
@@ -138,6 +139,9 @@ export default function UfsView({
     error?: string
   } | null>(null)
   const [copyNonce, setCopyNonce] = useState(0)
+  const [syncReady, setSyncReady] = useState(() => isDirStructGroupReady())
+  const [cacheResetArmed, setCacheResetArmed] = useState(false)
+  const [cacheResetting, setCacheResetting] = useState(false)
   const [copyPanel, setCopyPanel] = useState<{ title: string; subtitle?: string; records: CopyRecord[] } | null>(null)
 
   const setBundleTags = useCallback((bundlePath: string, map: Record<string, string[]>) => {
@@ -259,10 +263,27 @@ export default function UfsView({
   useEffect(
     () =>
       onDirStructGroupChange((group) => {
+        setSyncReady(!!group && !!group.fs?.promises)
         if (group) setCopyNonce((n) => n + 1)
       }),
     [],
   )
+
+  // 本地目录表损坏（zenfs StoreFS 已知问题）：清掉该组的本地副本后重载，远端数据不受影响。
+  const resetLocalCache = useCallback(async () => {
+    if (cacheResetting) return
+    setCacheResetting(true)
+    try {
+      // AppDataGroup 的类型声明没暴露 id，运行时不同版本字段也不同，这里按常见字段兜底
+      const raw = getDirStructGroup() as any
+      const groupId = String(raw?.id || raw?.groupId || raw?.descriptor?.groupId || 'default')
+      await deleteDataGroupLocalStore(DIR_STRUCT_APP_ID, groupId)
+      window.location.reload()
+    } catch (e) {
+      setWriteError(`清理本地缓存失败：${errorText(e)}`)
+      setCacheResetting(false)
+    }
+  }, [cacheResetting])
 
   // 首次拿到年份：自动展开最新一年并读它的快照。
   // 缓存先到时同步组可能还没好：等就绪再读，避免把「还在连」报成错误。
@@ -466,6 +487,34 @@ export default function UfsView({
         </div>
       )}
 
+      {(() => {
+        const copiesSettled = !!copyInfo && copyInfo.phase !== 'loading'
+        const done = syncReady && years !== null && copiesSettled
+        const copyStage = !copyInfo || copyInfo.phase === 'loading'
+          ? '副本读取中'
+          : copyInfo.phase === 'ok'
+            ? `副本 ${copyInfo.records} 条`
+            : copyInfo.phase === 'unready'
+              ? '副本待同步组'
+              : copyInfo.phase === 'absent'
+                ? '副本未写入'
+                : copyInfo.phase === 'empty'
+                  ? '副本为空'
+                  : '副本失败'
+        return (
+          <div className="flex items-center gap-2 flex-wrap text-[11px] text-white/35">
+            <span className={`inline-flex items-center gap-1 ${done ? 'text-emerald-300/70' : 'text-amber-200/70'}`}>
+              {done ? '●' : <RefreshCw className="w-3 h-3 animate-spin" />}
+              数据状态：{done ? '加载完成' : '进行中'}
+            </span>
+            <span>同步组 {syncReady ? '已连接' : '连接中…'}</span>
+            <span>年份 {years === null ? '读取中…' : years.length}</span>
+            <span>快照 {totalSnapshots}</span>
+            <span>{copyStage}</span>
+          </div>
+        )
+      })()}
+
       {copyInfo && (
         <div className="flex items-center gap-2 flex-wrap text-[11px] text-white/30">
           <span>
@@ -491,6 +540,29 @@ export default function UfsView({
           {copyInfo.phase === 'ok' && (
             <span className="text-white/25">（文件行显示徽标，点开看远端目录）</span>
           )}
+        </div>
+      )}
+
+      {copyInfo?.phase === 'error' && /to a bigint/i.test(copyInfo.error || '') && (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-[12px] space-y-2">
+          <div className="text-amber-200/90">
+            本地目录表损坏：zenfs 的某个目录列表被文件内容覆盖，readdir 解码时报
+            “Cannot convert … to a BigInt”。远端数据不受影响，清掉本机缓存重新同步即可。
+          </div>
+          <button
+            type="button"
+            disabled={cacheResetting}
+            onClick={() => {
+              if (!cacheResetArmed) {
+                setCacheResetArmed(true)
+                return
+              }
+              void resetLocalCache()
+            }}
+            className="px-3 py-1 rounded bg-amber-400/15 hover:bg-amber-400/25 text-amber-100 disabled:opacity-50"
+          >
+            {cacheResetting ? '清理中…' : cacheResetArmed ? '再点一次确认清理本地缓存' : '清理本地缓存并重载'}
+          </button>
         </div>
       )}
 
