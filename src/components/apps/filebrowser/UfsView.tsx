@@ -38,6 +38,7 @@ import {
 import {
   buildCopyIndex,
   copyBadgeOf,
+  probeCopiesRoot,
   readAllCopies,
   readDriveTargets,
   volumeFileKey,
@@ -64,6 +65,7 @@ import {
   type UfsYearRow,
 } from './ufs'
 import { readUfsYearsCache, writeUfsYearsCache } from './cache'
+import { isDirStructGroupReady, onDirStructGroupChange } from '@/lib/dir-struct-group'
 
 const TAG_MAP_EMPTY: Record<string, string[]> = {}
 
@@ -125,7 +127,17 @@ export default function UfsView({
 
   // 副本：与 zip-browser 同一个 /copies 事实源；只读，读不到就静默当作「没有副本」
   const [copies, setCopies] = useState<{ index: CopyIndex; drives: Map<string, DriveTarget> } | null>(null)
-  const [copyInfo, setCopyInfo] = useState<{ records: number; targets: number; error?: string } | null>(null)
+  const [copyInfo, setCopyInfo] = useState<{
+    /** loading=读取中；unready=同步组没连上；absent=/copies 不存在；empty=存在但没记录；ok=有记录；error=读取失败 */
+    phase: 'loading' | 'unready' | 'absent' | 'empty' | 'ok' | 'error'
+    records: number
+    targets: number
+    /** /copies 下实际存在的目标目录数（bfs 与 records 无关） */
+    targetsOnDisk?: number
+    ms?: number
+    error?: string
+  } | null>(null)
+  const [copyNonce, setCopyNonce] = useState(0)
   const [copyPanel, setCopyPanel] = useState<{ title: string; subtitle?: string; records: CopyRecord[] } | null>(null)
 
   const setBundleTags = useCallback((bundlePath: string, map: Record<string, string[]>) => {
@@ -197,34 +209,60 @@ export default function UfsView({
   }, [loadYears, reloadSignal])
 
   // 读副本事实（/copies + /drive-registry）。失败不打断浏览：只是没有徽标。
+  // 挂载时同步组可能还没连上，所以除了 reloadSignal 还有一个手动/自动重试计数。
   useEffect(() => {
     let alive = true
+    const started = Date.now()
+    setCopyInfo({ phase: 'loading', records: 0, targets: 0 })
     void (async () => {
       try {
         const ready = await waitUfsReady()
         if (!alive) return
         if (!ready) {
-          setCopyInfo({ records: 0, targets: 0, error: '同步组未就绪，未读取副本' })
+          setCopyInfo({ phase: 'unready', records: 0, targets: 0 })
           return
         }
+        const probe = await probeCopiesRoot()
+        if (!alive) return
         const [{ records }, drives] = await Promise.all([readAllCopies(), readDriveTargets()])
         if (!alive) return
         const map = new Map<string, DriveTarget>()
         for (const entry of drives) map.set(entry.dir, entry)
         const index = buildCopyIndex(records)
         setCopies({ index, drives: map })
-        setCopyInfo({ records: records.length, targets: new Set(records.map((r) => r.targetId)).size })
+        setCopyInfo({
+          phase: !probe.rootExists ? 'absent' : (records.length > 0 ? 'ok' : 'empty'),
+          records: records.length,
+          targets: new Set(records.map((r) => r.targetId)).size,
+          targetsOnDisk: probe.targets.length,
+          ms: Date.now() - started,
+        })
       } catch (e) {
         if (!alive) return
         console.warn('[ufs] 读取副本失败:', e)
         setCopies(null)
-        setCopyInfo({ records: 0, targets: 0, error: errorText(e) })
+        setCopyInfo({
+          phase: 'error',
+          records: 0,
+          targets: 0,
+          ms: Date.now() - started,
+          error: errorText(e),
+        })
       }
     })()
     return () => {
       alive = false
     }
-  }, [reloadSignal])
+  }, [reloadSignal, copyNonce])
+
+  // 数据组连上/切换后自动重读副本，避免「挂载时未就绪 → 永远没有徽标」。
+  useEffect(
+    () =>
+      onDirStructGroupChange((group) => {
+        if (group) setCopyNonce((n) => n + 1)
+      }),
+    [],
+  )
 
   // 首次拿到年份：自动展开最新一年并读它的快照。
   // 缓存先到时同步组可能还没好：等就绪再读，避免把「还在连」报成错误。
@@ -428,17 +466,31 @@ export default function UfsView({
         </div>
       )}
 
-      {copyInfo?.error && (
-        <div className="text-white/30 text-[11px]">副本：{copyInfo.error}</div>
-      )}
-      {copyInfo && !copyInfo.error && copyInfo.records === 0 && (
-        <div className="text-white/30 text-[11px]">
-          /copies 暂无副本记录（旧副本记在 selection.json；用新版 zip-browser 发布一次后才会出现在这里）
-        </div>
-      )}
-      {copyInfo && !copyInfo.error && copyInfo.records > 0 && (
-        <div className="text-white/30 text-[11px]">
-          副本：{copyInfo.records} 条记录 · {copyInfo.targets} 个目标（文件行显示徽标，点开看远端目录）
+      {copyInfo && (
+        <div className="flex items-center gap-2 flex-wrap text-[11px] text-white/30">
+          <span>
+            {copyInfo.phase === 'loading' && (
+              <>
+                <RefreshCw className="w-3 h-3 animate-spin inline mr-1" />
+                副本：读取中{isDirStructGroupReady() ? '' : '（等待同步组连接）'}…
+              </>
+            )}            {copyInfo.phase === 'unready' && '副本：同步组未连接，暂未读取 /copies'}
+            {copyInfo.phase === 'absent' && '/copies 目录不存在——发布流程还没有写过副本记录（旧副本仍在 selection.json）'}
+            {copyInfo.phase === 'empty' && `/copies 已存在但没有记录（目标目录 ${copyInfo.targetsOnDisk ?? 0} 个）`}
+            {copyInfo.phase === 'ok' && `副本：${copyInfo.records} 条记录 · ${copyInfo.targets} 个目标${typeof copyInfo.ms === 'number' ? ` · 读取 ${copyInfo.ms}ms` : ''}`}
+            {copyInfo.phase === 'error' && `副本：读取失败：${copyInfo.error}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCopyNonce((n) => n + 1)}
+            className="text-white/40 hover:text-white underline decoration-dotted"
+            title="重新读取 /copies 与 /drive-registry"
+          >
+            {copyInfo.phase === 'loading' ? '读取中…' : '重新读取'}
+          </button>
+          {copyInfo.phase === 'ok' && (
+            <span className="text-white/25">（文件行显示徽标，点开看远端目录）</span>
+          )}
         </div>
       )}
 

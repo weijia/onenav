@@ -279,8 +279,38 @@ export async function readCopyRecords(targetKey: string): Promise<CopyRecord[]> 
   return out
 }
 
-/** 读所有目标的副本记录 + 目标名映射（目标目录名 → targetId） */
-export async function readAllCopies(): Promise<{
+/** /copies 的探测结果：区分「目录不存在（还没写过）」与「目录存在但为空」。 */
+export interface CopiesProbe {
+  rootExists: boolean
+  /** 目标目录名（/copies 下的一级目录），未按目标过滤 */
+  targets: string[]
+}
+
+/**
+ * 只探测 /copies 根目录，不读记录。
+ * 目录不存在时 readdir 会抛 ENOENT；存在但为空时返回空数组——两者语义不同，
+ * 界面据此区分「发布流程还没写过副本」和「写过但一条都没有」。
+ */
+export async function probeCopiesRoot(): Promise<CopiesProbe> {
+  const fs = getFs()
+  for (const dir of [COPIES_ROOT, `${COPIES_ROOT}/`]) {
+    try {
+      const entries = await fs.readdir(dir)
+      const targets = (entries || [])
+        .map((e: any) => (typeof e === 'string' ? e : String(e?.name ?? e)))
+        .map((name: string) => name.replace(/^\.\//, ''))
+        .filter(Boolean)
+      return { rootExists: true, targets }
+    } catch (e) {
+      if (isMissing(e)) continue
+      if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
+      throw e
+    }
+  }
+  return { rootExists: false, targets: [] }
+}
+
+/** 读所有目标的副本记录 + 目标名映射（目标目录名 → targetId） */export async function readAllCopies(): Promise<{
   records: CopyRecord[]
   targets: Map<string, string>
 }> {
