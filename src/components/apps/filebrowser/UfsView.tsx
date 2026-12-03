@@ -68,7 +68,7 @@ import {
 import { readUfsYearsCache, writeUfsYearsCache } from './cache'
 import { isDirStructGroupReady, onDirStructGroupChange, DIR_STRUCT_APP_ID, getDirStructGroup } from '@/lib/dir-struct-group'
 import { deleteDataGroupLocalStore, dataGroupLocalStoreName } from 'zen-fs-config'
-import { repairLocalStores, listLocalStoreNames, type RepairOutcome } from './local-store-repair'
+import { repairLocalStores, listLocalStoreNames, repairPathListing, type RepairOutcome } from './local-store-repair'
 
 const TAG_MAP_EMPTY: Record<string, string[]> = {}
 
@@ -146,6 +146,8 @@ export default function UfsView({
   const [cacheResetArmed, setCacheResetArmed] = useState(false)
   const [cacheResetting, setCacheResetting] = useState(false)
   const [probeResult, setProbeResult] = useState<Array<{ path: string; ok: boolean; count?: number; error?: string }> | null>(null)
+  /** 自动定点修复的结果说明（修好会重载，修不了会说明原因） */
+  const [autoFix, setAutoFix] = useState('')
   const probeDirs = useCallback(async () => {
     try {
       setProbeResult(await probePaths(['/', '/struct', '/ufs', '/copies']))
@@ -324,6 +326,21 @@ export default function UfsView({
     let alive = true
     void (async () => {
       try {
+        // 1) 目录表损坏（Cannot convert … to a BigInt）：按错误的路径定点修好那一个目录
+        const errText = copyInfo.error || ''
+        const hit = /读取\s+(\/[^\s：]*)\s*失败/.exec(errText)
+        if (/Cannot convert|BigInt/i.test(errText) && hit) {
+          const fixed = await repairPathListing(storeName(), hit[1])
+          if (!alive) return
+          if (fixed?.fixed) {
+            setAutoFix(`已定位并修复目录表：${fixed.path}（原内容：${fixed.preview?.slice(0, 60) || '空'}）。正在重新加载…`)
+            setTimeout(() => window.location.reload(), 1500)
+            return
+          }
+          if (fixed && !fixed.fixed) {
+            setAutoFix(`定点修复未生效：${fixed.reason}（${fixed.path}）`)
+          }
+        }
         const probe = await probePaths(['/', '/struct', '/ufs', '/copies'])
         if (!alive) return
         setProbeResult(probe)
@@ -619,6 +636,9 @@ export default function UfsView({
             本地目录表损坏：zenfs 的某个目录槽被文件内容覆盖，readdir 解码时报
             “Cannot convert … to a BigInt”。远端数据不受影响，就地重置那一个槽即可。
           </div>
+          {autoFix && (
+            <div className="rounded bg-sky-400/10 px-2 py-1.5 text-sky-100/90">{autoFix}</div>
+          )}
           {(() => {
             const bad = storeReport?.filter((r) => r.repaired > 0) ?? []
             // ENOENT 只说明该目录本来就不存在，不算故障；真正要定位的是其它错误
