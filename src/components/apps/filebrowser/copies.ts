@@ -46,6 +46,8 @@ export interface CopyRecord {
 /** 网盘登记里显示 URL / 账号 / 配额需要的字段（只读） */
 export interface DriveTarget {
   dir: string
+  /** 稳定身份 `<backend>:<label>`；dir 是序号会漂，解析时两个键都试 */
+  id?: string
   name?: string
   url?: string
   remotePath?: string
@@ -448,13 +450,17 @@ export async function readDriveTargets(): Promise<DriveTarget[]> {
       .filter((t: any) => t && typeof t.dir === 'string' && t.dir)
       .map((t: any) => {
         const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+        const backend = str(t.backend)
+        const label = str(t.label) || str(t.name)
         return {
           dir: String(t.dir),
+          // 登记里写了就用；老登记没有 id 时按「后端:账号」现算，和 zip-browser 同规则
+          id: str(t.id) || (backend && label ? `${backend.toLowerCase()}:${label}` : ''),
           name: str(t.name),
           url: str(t.url),
           remotePath: str(t.remotePath),
-          backend: str(t.backend),
-          label: str(t.label) || str(t.name),
+          backend,
+          label,
           username: str(t.username),
           upQuota: str(t.upQuota) || null,
           downQuota: str(t.downQuota) || null,

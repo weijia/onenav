@@ -246,7 +246,11 @@ export default function UfsView({
         const [{ records, skipped }, drives] = await Promise.all([readAllCopies(), readDriveTargets()])
         if (!alive) return
         const map = new Map<string, DriveTarget>()
-        for (const entry of drives) map.set(entry.dir, entry)
+        for (const entry of drives) {
+          // 双键：dir 是序号目录名（历史记录里的 targetId 就是它），id 是稳定身份
+          map.set(entry.dir, entry)
+          if (entry.id) map.set(entry.id, entry)
+        }
         const index = buildCopyIndex(records)
         setCopies({ index, drives: map })
         setCopyInfo({
@@ -547,8 +551,14 @@ export default function UfsView({
     for (const record of copies.index.byId.values()) {
       counts.set(record.targetId, (counts.get(record.targetId) || 0) + 1)
     }
+    // drives 里有 dir 和 id 两个键指向同一条，按 dir 去重
+    const seen = new Set<string>()
     return [...copies.drives.values()]
-      .filter((entry) => entry.visible !== false)
+      .filter((entry) => {
+        if (seen.has(entry.dir)) return false
+        seen.add(entry.dir)
+        return entry.visible !== false
+      })
       .map((entry) => ({ ...entry, copies: counts.get(entry.dir) || 0 }))
       .sort((a, b) => a.dir.localeCompare(b.dir, 'zh-CN', { numeric: true }))
   }, [copies])
