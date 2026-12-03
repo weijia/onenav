@@ -354,7 +354,16 @@ export default function UfsView({
     try {
       const raw = getDirStructGroup() as any
       const groupId = String(raw?.id || raw?.groupId || raw?.descriptor?.groupId || 'default')
-      await deleteDataGroupLocalStore(DIR_STRUCT_APP_ID, groupId)
+      const result = await deleteDataGroupLocalStore(DIR_STRUCT_APP_ID, groupId)
+      if (!result.deleted) {
+        // 别静默 reload：库还在的话重载后仍是同一份坏索引，等于白点。
+        setWriteError(
+          `清理本地缓存失败（${result.storeName}）：${result.error || '未知原因'}`,
+        )
+        setCacheResetting(false)
+        setCacheResetArmed(false)
+        return
+      }
       window.location.reload()
     } catch (e) {
       setWriteError(`清理本地缓存失败：${errorText(e)}`)
@@ -622,6 +631,23 @@ export default function UfsView({
           {copyInfo.phase === 'ok' && (
             <span className="text-white/25">（文件行显示徽标，点开看远端目录）</span>
           )}
+          <button
+            type="button"
+            disabled={cacheResetting}
+            onClick={() => {
+              if (!cacheResetArmed) {
+                setCacheResetArmed(true)
+                return
+              }
+              void resetLocalCache()
+            }}
+            className={`ml-auto text-[11px] underline decoration-dotted disabled:opacity-50 ${
+              cacheResetArmed ? 'text-amber-200/90' : 'text-white/30 hover:text-white/60'
+            }`}
+            title="整组删掉本机缓存后重新从远端全量拉取（只动本机，不影响远端）"
+          >
+            {cacheResetting ? '清理中…' : cacheResetArmed ? '再点确认清空本组缓存' : '清本组缓存'}
+          </button>
         </div>
       )}
 

@@ -188,7 +188,9 @@ export async function listLocalStoreNames(extra: string[] = []): Promise<string[
     const dbs = await anyIdb.databases?.()
     for (const entry of dbs || []) {
       const name = entry?.name
-      if (name && /zen-fs|dir-struct/i.test(name)) names.add(name)
+      // `__ino` 是发号高水位 meta 库（store 名 meta、值全是数字），不是目录库，
+      // 扫它只会产生噪音，且不该被 repair 碰。
+      if (name && /zen-fs|dir-struct/i.test(name) && !name.endsWith('__ino')) names.add(name)
     }
   } catch {
     // databases() 不可用（Firefox 老版本）：只扫已知名字
