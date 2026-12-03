@@ -310,6 +310,23 @@ export async function probeCopiesRoot(): Promise<CopiesProbe> {
   return { rootExists: false, targets: [] }
 }
 
+/** 逐路径探测 readdir，用于定位「哪个目录的项表坏了」。只读，不改数据。 */
+export async function probePaths(
+  paths: string[],
+): Promise<Array<{ path: string; ok: boolean; count?: number; error?: string }>> {
+  const fs = getFs()
+  const out: Array<{ path: string; ok: boolean; count?: number; error?: string }> = []
+  for (const p of paths) {
+    try {
+      const entries = await fs.readdir(p)
+      out.push({ path: p, ok: true, count: (entries || []).length })
+    } catch (e) {
+      out.push({ path: p, ok: false, error: String((e as any)?.message || e) })
+    }
+  }
+  return out
+}
+
 /** 读所有目标的副本记录 + 目标名映射（目标目录名 → targetId） */export async function readAllCopies(): Promise<{
   records: CopyRecord[]
   targets: Map<string, string>

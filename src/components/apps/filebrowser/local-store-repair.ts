@@ -108,6 +108,27 @@ function directoryDataSlot(bytes: Uint8Array, key: number): number | null {
 }
 
 /**
+ * 列出可能需要巡检的本地库名：
+ *   - 数据组自己的缓存库（dataGroupLocalStoreName）
+ *   - zen-fs-config 记录的本地同步库（localSyncStoreNames）
+ *   - 浏览器里所有 zen-fs / dir-struct 相关的 IndexedDB（目录表损坏可能在缓存库里）
+ */
+export async function listLocalStoreNames(extra: string[] = []): Promise<string[]> {
+  const names = new Set<string>(extra.filter(Boolean))
+  try {
+    const anyIdb = indexedDB as IDBFactory & { databases?: () => Promise<Array<{ name?: string }>> }
+    const dbs = await anyIdb.databases?.()
+    for (const entry of dbs || []) {
+      const name = entry?.name
+      if (name && /zen-fs|dir-struct/i.test(name)) names.add(name)
+    }
+  } catch {
+    // databases() 不可用（Firefox 老版本）：只扫已知名字
+  }
+  return Array.from(names).sort()
+}
+
+/**
  * 扫描并修复一个 StoreFS 数据库。
  * `dryRun` 只报告不改数据，用于「先看看到底坏在哪」。
  */
@@ -176,4 +197,17 @@ export async function repairLocalStore(dbName: string, options: { dryRun?: boole
     /* ignore */
   }
   return outcome
+}
+
+/** 多个库依次巡检；打不开的库跳过，不中断其它库。 */
+export async function repairLocalStores(
+  dbNames: string[],
+  options: { dryRun?: boolean } = {},
+): Promise<RepairOutcome[]> {
+  const out: RepairOutcome[] = []
+  for (const name of dbNames) {
+    const outcome = await repairLocalStore(name, options)
+    if (outcome) out.push(outcome)
+  }
+  return out
 }

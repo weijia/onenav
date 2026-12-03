@@ -39,6 +39,7 @@ import {
   buildCopyIndex,
   copyBadgeOf,
   probeCopiesRoot,
+  probePaths,
   readAllCopies,
   readDriveTargets,
   volumeFileKey,
@@ -67,7 +68,7 @@ import {
 import { readUfsYearsCache, writeUfsYearsCache } from './cache'
 import { isDirStructGroupReady, onDirStructGroupChange, DIR_STRUCT_APP_ID, getDirStructGroup } from '@/lib/dir-struct-group'
 import { deleteDataGroupLocalStore, dataGroupLocalStoreName } from 'zen-fs-config'
-import { repairLocalStore, type RepairOutcome } from './local-store-repair'
+import { repairLocalStores, listLocalStoreNames, type RepairOutcome } from './local-store-repair'
 
 const TAG_MAP_EMPTY: Record<string, string[]> = {}
 
@@ -143,6 +144,15 @@ export default function UfsView({
   const [syncReady, setSyncReady] = useState(() => isDirStructGroupReady())
   const [cacheResetArmed, setCacheResetArmed] = useState(false)
   const [cacheResetting, setCacheResetting] = useState(false)
+  const [probeResult, setProbeResult] = useState<Array<{ path: string; ok: boolean; count?: number; error?: string }> | null>(null)
+  const probeDirs = useCallback(async () => {
+    try {
+      setProbeResult(await probePaths(['/', '/struct', '/ufs', '/copies']))
+    } catch (e) {
+      setProbeResult([{ path: '(fs)', ok: false, error: errorText(e) }])
+    }
+  }, [])
+
   const [copyPanel, setCopyPanel] = useState<{ title: string; subtitle?: string; records: CopyRecord[] } | null>(null)
 
   const setBundleTags = useCallback((bundlePath: string, map: Record<string, string[]>) => {
@@ -271,8 +281,9 @@ export default function UfsView({
   )
 
   // 本地目录表损坏（zenfs StoreFS 已知问题）：先扫描看清坏在哪，再就地修好并重载。
-  const [storeReport, setStoreReport] = useState<RepairOutcome | null>(null)
+  const [storeReport, setStoreReport] = useState<RepairOutcome[] | null>(null)
   const [storeScanning, setStoreScanning] = useState(false)
+  const storeLastScope = useRef<string[]>([])
   const storeName = useCallback(() => {
     // AppDataGroup 的类型声明没暴露 id，运行时不同版本字段也不同，这里按常见字段兜底
     const raw = getDirStructGroup() as any
@@ -284,12 +295,18 @@ export default function UfsView({
     setStoreScanning(true)
     setWriteError('')
     try {
-      const outcome = await repairLocalStore(storeName(), { dryRun: !fix })
-      if (!outcome) {
-        setWriteError('打不开本地存储（可能不是 IndexedDB 后端）')
+      // 只在数据组库里找不到损坏时，扩大到最后一次扫描出来的全部候选库
+      const names = await listLocalStoreNames([
+        storeName(),
+        ...(storeLastScope.current.length ? storeLastScope.current : []),
+      ])
+      storeLastScope.current = names
+      const outcomes = await repairLocalStores(names, { dryRun: !fix })
+      if (outcomes.length === 0) {
+        setWriteError('没有可扫描的本地库（可能不是 IndexedDB 后端）')
       } else {
-        setStoreReport(outcome)
-        if (fix) window.location.reload()
+        setStoreReport(outcomes)
+        if (fix && outcomes.some((o) => o.repaired > 0)) window.location.reload()
       }
     } catch (e) {
       setWriteError(`扫描本地存储失败：${errorText(e)}`)
@@ -586,16 +603,23 @@ export default function UfsView({
             >
               {storeScanning ? '扫描中…' : '扫描本地存储'}
             </button>
-            {storeReport && storeReport.repaired > 0 && (
+            {storeReport && storeReport.some((r) => r.repaired > 0) && (
               <button
                 type="button"
                 disabled={storeScanning}
                 onClick={() => void scanLocalStore(true)}
                 className="px-3 py-1 rounded bg-amber-400/15 hover:bg-amber-400/25 text-amber-100 disabled:opacity-50"
               >
-                修复 {storeReport.repaired} 处并重载
+                修复 {storeReport.reduce((n, r) => n + r.repaired, 0)} 处并重载
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => void probeDirs()}
+              className="px-3 py-1 rounded bg-white/10 hover:bg-white/15"
+            >
+              逐目录探测
+            </button>
             <button
               type="button"
               disabled={cacheResetting}
@@ -612,17 +636,32 @@ export default function UfsView({
               {cacheResetting ? '清理中…' : cacheResetArmed ? '再点确认清空本组缓存' : '或整组清缓存'}
             </button>
           </div>
-          {storeReport && (
+          {probeResult && (
             <div className="rounded bg-black/20 p-2 font-mono text-[11px] leading-relaxed text-white/60">
-              <div>
-                {storeReport.dbName} · 扫描 {storeReport.scanned} 项 · 损坏 {storeReport.repaired} 处
-              </div>
-              {storeReport.details.map((d) => (
-                <div key={`${d.ino}-${d.dataSlot}`} className="mt-1 break-all">
-                  ino {d.ino} → 槽 {d.dataSlot} · {d.reason} · {d.bytes}B · {d.preview}
+              {probeResult.map((p) => (
+                <div key={p.path} className={p.ok ? '' : 'text-amber-200 break-all'}>
+                  {p.path} → {p.ok ? `OK（${p.count} 项）` : `失败：${p.error}`}
                 </div>
               ))}
-              {storeReport.repaired === 0 && <div className="mt-1">目录表都正常（损坏可能在远端或另一种后端）</div>}
+            </div>
+          )}
+          {storeReport && (
+            <div className="rounded bg-black/20 p-2 font-mono text-[11px] leading-relaxed text-white/60 max-h-64 overflow-auto">
+              {storeReport.map((r) => (
+                <div key={r.dbName} className="mt-1 first:mt-0">
+                  <div className={r.repaired > 0 ? 'text-amber-200' : ''}>
+                    {r.dbName} · 扫描 {r.scanned} 项 · 损坏 {r.repaired} 处
+                  </div>
+                  {r.details.map((d) => (
+                    <div key={`${r.dbName}-${d.ino}-${d.dataSlot}`} className="pl-3 break-all">
+                      ino {d.ino} → 槽 {d.dataSlot} · {d.reason} · {d.bytes}B · {d.preview}
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {storeReport.every((r) => r.repaired === 0) && (
+                <div className="mt-1">所有本地库的目录表都正常（损坏在远端或另一种后端）</div>
+              )}
             </div>
           )}
         </div>
