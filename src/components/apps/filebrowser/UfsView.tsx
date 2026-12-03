@@ -66,7 +66,8 @@ import {
 } from './ufs'
 import { readUfsYearsCache, writeUfsYearsCache } from './cache'
 import { isDirStructGroupReady, onDirStructGroupChange, DIR_STRUCT_APP_ID, getDirStructGroup } from '@/lib/dir-struct-group'
-import { deleteDataGroupLocalStore } from 'zen-fs-config'
+import { deleteDataGroupLocalStore, dataGroupLocalStoreName } from 'zen-fs-config'
+import { repairLocalStore, type RepairOutcome } from './local-store-repair'
 
 const TAG_MAP_EMPTY: Record<string, string[]> = {}
 
@@ -269,12 +270,39 @@ export default function UfsView({
     [],
   )
 
-  // 本地目录表损坏（zenfs StoreFS 已知问题）：清掉该组的本地副本后重载，远端数据不受影响。
+  // 本地目录表损坏（zenfs StoreFS 已知问题）：先扫描看清坏在哪，再就地修好并重载。
+  const [storeReport, setStoreReport] = useState<RepairOutcome | null>(null)
+  const [storeScanning, setStoreScanning] = useState(false)
+  const storeName = useCallback(() => {
+    // AppDataGroup 的类型声明没暴露 id，运行时不同版本字段也不同，这里按常见字段兜底
+    const raw = getDirStructGroup() as any
+    const groupId = String(raw?.id || raw?.groupId || raw?.descriptor?.groupId || 'default')
+    return dataGroupLocalStoreName(DIR_STRUCT_APP_ID, groupId)
+  }, [])
+  const scanLocalStore = useCallback(async (fix: boolean) => {
+    if (storeScanning) return
+    setStoreScanning(true)
+    setWriteError('')
+    try {
+      const outcome = await repairLocalStore(storeName(), { dryRun: !fix })
+      if (!outcome) {
+        setWriteError('打不开本地存储（可能不是 IndexedDB 后端）')
+      } else {
+        setStoreReport(outcome)
+        if (fix) window.location.reload()
+      }
+    } catch (e) {
+      setWriteError(`扫描本地存储失败：${errorText(e)}`)
+    } finally {
+      setStoreScanning(false)
+    }
+  }, [storeScanning, storeName])
+
+  // 兜底：整组删掉本机缓存（远端不动），重载后重新拉
   const resetLocalCache = useCallback(async () => {
     if (cacheResetting) return
     setCacheResetting(true)
     try {
-      // AppDataGroup 的类型声明没暴露 id，运行时不同版本字段也不同，这里按常见字段兜底
       const raw = getDirStructGroup() as any
       const groupId = String(raw?.id || raw?.groupId || raw?.descriptor?.groupId || 'default')
       await deleteDataGroupLocalStore(DIR_STRUCT_APP_ID, groupId)
@@ -546,23 +574,57 @@ export default function UfsView({
       {copyInfo?.phase === 'error' && /to a bigint/i.test(copyInfo.error || '') && (
         <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-[12px] space-y-2">
           <div className="text-amber-200/90">
-            本地目录表损坏：zenfs 的某个目录列表被文件内容覆盖，readdir 解码时报
-            “Cannot convert … to a BigInt”。远端数据不受影响，清掉本机缓存重新同步即可。
+            本地目录表损坏：zenfs 的某个目录槽被文件内容覆盖，readdir 解码时报
+            “Cannot convert … to a BigInt”。远端数据不受影响，就地重置那一个槽即可。
           </div>
-          <button
-            type="button"
-            disabled={cacheResetting}
-            onClick={() => {
-              if (!cacheResetArmed) {
-                setCacheResetArmed(true)
-                return
-              }
-              void resetLocalCache()
-            }}
-            className="px-3 py-1 rounded bg-amber-400/15 hover:bg-amber-400/25 text-amber-100 disabled:opacity-50"
-          >
-            {cacheResetting ? '清理中…' : cacheResetArmed ? '再点一次确认清理本地缓存' : '清理本地缓存并重载'}
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={storeScanning}
+              onClick={() => void scanLocalStore(false)}
+              className="px-3 py-1 rounded bg-white/10 hover:bg-white/15 disabled:opacity-50"
+            >
+              {storeScanning ? '扫描中…' : '扫描本地存储'}
+            </button>
+            {storeReport && storeReport.repaired > 0 && (
+              <button
+                type="button"
+                disabled={storeScanning}
+                onClick={() => void scanLocalStore(true)}
+                className="px-3 py-1 rounded bg-amber-400/15 hover:bg-amber-400/25 text-amber-100 disabled:opacity-50"
+              >
+                修复 {storeReport.repaired} 处并重载
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={cacheResetting}
+              onClick={() => {
+                if (!cacheResetArmed) {
+                  setCacheResetArmed(true)
+                  return
+                }
+                void resetLocalCache()
+              }}
+              className="px-2 py-1 rounded text-white/35 hover:text-white/70"
+              title="修不了时整组删掉本机缓存重新拉（不影响远端）"
+            >
+              {cacheResetting ? '清理中…' : cacheResetArmed ? '再点确认清空本组缓存' : '或整组清缓存'}
+            </button>
+          </div>
+          {storeReport && (
+            <div className="rounded bg-black/20 p-2 font-mono text-[11px] leading-relaxed text-white/60">
+              <div>
+                {storeReport.dbName} · 扫描 {storeReport.scanned} 项 · 损坏 {storeReport.repaired} 处
+              </div>
+              {storeReport.details.map((d) => (
+                <div key={`${d.ino}-${d.dataSlot}`} className="mt-1 break-all">
+                  ino {d.ino} → 槽 {d.dataSlot} · {d.reason} · {d.bytes}B · {d.preview}
+                </div>
+              ))}
+              {storeReport.repaired === 0 && <div className="mt-1">目录表都正常（损坏可能在远端或另一种后端）</div>}
+            </div>
+          )}
         </div>
       )}
 
