@@ -235,8 +235,16 @@ export async function listCopyTargets(): Promise<string[]> {
   } catch (e) {
     if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
     if (isMissing(e)) return []
-    throw e
+    throw pathError(COPIES_ROOT, e)
   }
+}
+
+/** 给错误补上「在哪个路径上失败」，便于定位是哪个目录/文件的项表坏了。 */
+function pathError(path: string, e: unknown): Error {
+  const err = e instanceof Error ? e : new Error(String(e))
+  const wrapped = new Error(`读取 ${path} 失败：${err.message}`)
+  ;(wrapped as any).stack = err.stack
+  return wrapped
 }
 
 /** 读某目标的全部副本记录（跨年枚举、片名升序） */
@@ -249,7 +257,8 @@ export async function readCopyRecords(targetKey: string): Promise<CopyRecord[]> 
     years = (await listNames(fs, root)).filter((n) => /^\d{4}$/.test(n)).sort()
   } catch (e) {
     if (isMissing(e)) return []
-    throw e
+    if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
+    throw pathError(root, e)
   }
   for (const year of years) {
     let names: string[] = []
@@ -257,7 +266,7 @@ export async function readCopyRecords(targetKey: string): Promise<CopyRecord[]> 
       names = (await listNames(fs, `${root}/${year}`)).filter((n) => /^copies-.*\.json$/i.test(n)).sort()
     } catch (e) {
       if (isMissing(e)) continue
-      throw e
+      throw pathError(`${root}/${year}`, e)
     }
     for (const name of names) {
       try {
@@ -304,7 +313,7 @@ export async function probeCopiesRoot(): Promise<CopiesProbe> {
     } catch (e) {
       if (isMissing(e)) continue
       if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
-      throw e
+      throw pathError(dir, e)
     }
   }
   return { rootExists: false, targets: [] }

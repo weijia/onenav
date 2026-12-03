@@ -621,15 +621,19 @@ export default function UfsView({
           </div>
           {(() => {
             const bad = storeReport?.filter((r) => r.repaired > 0) ?? []
-            const failing = probeResult?.find((p) => !p.ok)
+            // ENOENT 只说明该目录本来就不存在，不算故障；真正要定位的是其它错误
+            const real = probeResult?.find(
+              (p) => !p.ok && !/ENOENT|no such file|not exist|不存在/i.test(p.error || ''),
+            )
+            const missing = (probeResult ?? []).filter((p) => !p.ok).map((p) => p.path)
             let text = ''
             if (copyInfo.phase === 'error') {
               if (bad.length) {
                 text = `结论：本地库 ${bad.map((b) => b.dbName).join('、')} 有 ${bad.reduce((n, r) => n + r.repaired, 0)} 个目录项表损坏，点「修复」即可。`
-              } else if (failing) {
-                text = `结论：${failing.path} 读不出来（${failing.error}）；本地库扫描无损坏 → 坏数据在存储后端那一侧，需要远端修复。`
-              } else if (probeResult) {
-                text = '结论：/、/struct、/ufs、/copies 都可读，失败发生在读文件或解析记录阶段（见下方调用栈）。'
+              } else if (real) {
+                text = `结论：${real.path} 读取时报错（${real.error}），本地库扫描无损坏 → 坏数据在存储后端那一侧，需要远端修复。`
+              } else {
+                text = `结论：目录层没有坏项（${missing.length ? `${missing.join('、')} 本就不存在` : '四个目录都可读'}），失败发生在读取具体文件或解析记录阶段 —— 看下面「读取 … 失败」那行给出的完整路径。`
               }
             }
             return text ? (
