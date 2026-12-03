@@ -139,6 +139,7 @@ export default function UfsView({
     targetsOnDisk?: number
     ms?: number
     error?: string
+    stack?: string
   } | null>(null)
   const [copyNonce, setCopyNonce] = useState(0)
   const [syncReady, setSyncReady] = useState(() => isDirStructGroupReady())
@@ -256,12 +257,14 @@ export default function UfsView({
         if (!alive) return
         console.warn('[ufs] 读取副本失败:', e)
         setCopies(null)
+        const stack = String((e as any)?.stack || '').split('\n').slice(0, 4).join('\n')
         setCopyInfo({
           phase: 'error',
           records: 0,
           targets: 0,
           ms: Date.now() - started,
           error: errorText(e),
+          stack,
         })
       }
     })()
@@ -314,6 +317,28 @@ export default function UfsView({
       setStoreScanning(false)
     }
   }, [storeScanning, storeName])
+
+  // 出错时自动诊断：逐目录探测 + 全库扫描，直接给出结论，不需要用户点按钮
+  useEffect(() => {
+    if (copyInfo?.phase !== 'error') return
+    let alive = true
+    void (async () => {
+      try {
+        const probe = await probePaths(['/', '/struct', '/ufs', '/copies'])
+        if (!alive) return
+        setProbeResult(probe)
+        const names = await listLocalStoreNames([storeName()])
+        const outcomes = await repairLocalStores(names, { dryRun: true })
+        if (!alive) return
+        setStoreReport(outcomes)
+      } catch {
+        // 诊断本身失败不影响原错误展示
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [copyInfo, storeName])
 
   // 兜底：整组删掉本机缓存（远端不动），重载后重新拉
   const resetLocalCache = useCallback(async () => {
@@ -594,6 +619,23 @@ export default function UfsView({
             本地目录表损坏：zenfs 的某个目录槽被文件内容覆盖，readdir 解码时报
             “Cannot convert … to a BigInt”。远端数据不受影响，就地重置那一个槽即可。
           </div>
+          {(() => {
+            const bad = storeReport?.filter((r) => r.repaired > 0) ?? []
+            const failing = probeResult?.find((p) => !p.ok)
+            let text = ''
+            if (copyInfo.phase === 'error') {
+              if (bad.length) {
+                text = `结论：本地库 ${bad.map((b) => b.dbName).join('、')} 有 ${bad.reduce((n, r) => n + r.repaired, 0)} 个目录项表损坏，点「修复」即可。`
+              } else if (failing) {
+                text = `结论：${failing.path} 读不出来（${failing.error}）；本地库扫描无损坏 → 坏数据在存储后端那一侧，需要远端修复。`
+              } else if (probeResult) {
+                text = '结论：/、/struct、/ufs、/copies 都可读，失败发生在读文件或解析记录阶段（见下方调用栈）。'
+              }
+            }
+            return text ? (
+              <div className="rounded bg-amber-400/10 px-2 py-1.5 text-amber-100/90">{text}</div>
+            ) : null
+          })()}
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
@@ -636,6 +678,9 @@ export default function UfsView({
               {cacheResetting ? '清理中…' : cacheResetArmed ? '再点确认清空本组缓存' : '或整组清缓存'}
             </button>
           </div>
+          {copyInfo.stack && (
+            <pre className="rounded bg-black/25 p-2 text-[10px] leading-relaxed text-white/45 whitespace-pre-wrap break-all">{copyInfo.stack}</pre>
+          )}
           {probeResult && (
             <div className="rounded bg-black/20 p-2 font-mono text-[11px] leading-relaxed text-white/60">
               {probeResult.map((p) => (
