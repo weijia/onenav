@@ -91,6 +91,13 @@ export class RsAuthError extends Error {
   }
 }
 
+/**
+ * 是否允许「当前组 /struct 为空就自动挑另一个组顶上」的自愈换组。
+ * 暂定为关：换组改的是全局引用，会让结构视图、UFS、副本（/copies）一起换库，
+ * 副作用太隐蔽；当前只用挂着的这一个组，需要换组时在数据组面板手动选。
+ */
+const ALLOW_GROUP_SELF_HEAL: boolean = false
+
 // 数据组内子目录：清单在 struct/，深挖标记在 folder-deepen/，用户标签在 file-tags/。
 const STRUCT_DIR = '/struct'
 const DEEPEN_DIR = '/folder-deepen'
@@ -210,7 +217,7 @@ export async function fetchDirStructManifests(): Promise<RawManifest[]> {
   // 冷启动：配置仓连接 + 数据组实例化是异步的，先等它就绪再读，避免把
   // 「还在连」误报成「未连接」。
   await waitForGroupReady()
-  await ensureStructSource()
+  if (ALLOW_GROUP_SELF_HEAL) await ensureStructSource()
 
   const group = getDirStructGroup()
   try {
