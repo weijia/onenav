@@ -50,7 +50,8 @@ export interface DriveTarget {
 
 interface GroupPromisesFs {
   readFile(path: string, encoding?: string): Promise<any>
-  readdir(path: string): Promise<any[]>
+  readdir(path: string, options?: any): Promise<any[]>
+  stat?(path: string): Promise<any>
 }
 
 function getFs(): GroupPromisesFs {
@@ -91,6 +92,51 @@ async function listNames(fs: GroupPromisesFs, dir: string): Promise<string[]> {
   return entries
     .map((e) => (typeof e === 'string' ? e : String((e as any)?.name ?? e)))
     .map((name) => name.replace(/^\.\//, ''))
+}
+
+interface DirEntry {
+  name: string
+  /** true=目录、false=文件、null=后端没给出类型（退回用 stat 判定） */
+  isDir: boolean | null
+}
+
+/**
+ * 列目录并带回类型。类型很重要：对「其实是文件」的路径调用 readdir，
+ * zenfs 会把文件内容当成目录表去解码，于是抛出
+ * `Cannot convert <内容里的字符串> to a BigInt` —— 这是读法的问题，不是数据坏了。
+ */
+async function listEntries(fs: GroupPromisesFs, dir: string): Promise<DirEntry[]> {
+  let raw: any[] = []
+  for (const d of [dir, `${dir}/`]) {
+    try {
+      const list = await fs.readdir(d, { withFileTypes: true })
+      if (list.length > 0 || d === dir) {
+        raw = list
+        if (list.length > 0) break
+      }
+    } catch (e) {
+      if (isMissing(e)) continue
+      throw e
+    }
+  }
+  return raw.map((e: any) => {
+    const name = String(typeof e === 'string' ? e : (e?.name ?? e)).replace(/^\.\//, '')
+    const isDir = typeof e?.isDirectory === 'function' ? !!e.isDirectory() : null
+    return { name, isDir }
+  })
+}
+
+/** 路径是否存在、是目录还是文件；拿不到类型返回 undefined。 */
+async function statKind(fs: GroupPromisesFs, path: string): Promise<'dir' | 'file' | undefined> {
+  if (typeof fs.stat !== 'function') return undefined
+  try {
+    const st = await fs.stat(path)
+    if (typeof st?.isDirectory === 'function') return st.isDirectory() ? 'dir' : 'file'
+    if (typeof st?.isFile === 'function') return st.isFile() ? 'file' : 'dir'
+    return undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** contentHash 统一成裸小写十六进制（与 zip-browser 一致） */
@@ -220,8 +266,14 @@ export function buildCopyIndex(records: CopyRecord[] = []): CopyIndex {
   return { byId, byFileKey, byRemote }
 }
 
-/** 列出 /copies 下的目标目录名（= safeKey(targetId)） */
+/** 列出 /copies 下的目标目录名（= safeKey(targetId)）；只取目录，文件不算目标 */
 export async function listCopyTargets(): Promise<string[]> {
+  const entries = await listCopyTargetEntries()
+  return entries.filter((e) => e.isDir !== false).map((e) => e.name)
+}
+
+/** 列出 /copies 一级项及其类型（给诊断用：能看出某个名字其实是文件） */
+export async function listCopyTargetEntries(): Promise<DirEntry[]> {
   let fs: GroupPromisesFs
   try {
     fs = getFs()
@@ -230,8 +282,8 @@ export async function listCopyTargets(): Promise<string[]> {
     throw e
   }
   try {
-    const names = await listNames(fs, COPIES_ROOT)
-    return names.filter((name) => !name.startsWith('.'))
+    const entries = await listEntries(fs, COPIES_ROOT)
+    return entries.filter((entry) => !entry.name.startsWith('.'))
   } catch (e) {
     if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
     if (isMissing(e)) return []
@@ -252,6 +304,9 @@ export async function readCopyRecords(targetKey: string): Promise<CopyRecord[]> 
   const fs = getFs()
   const root = `${COPIES_ROOT}/${targetKey}`
   const out: CopyRecord[] = []
+  // 先确认它是目录：对文件调用 readdir 会让 zenfs 去解码文件内容并抛 BigInt 错误，
+  // 而那个文件本身是正常数据，不该被当成损坏。
+  if ((await statKind(fs, root)) === 'file') return []
   let years: string[] = []
   try {
     years = (await listNames(fs, root)).filter((n) => /^\d{4}$/.test(n)).sort()
@@ -262,6 +317,7 @@ export async function readCopyRecords(targetKey: string): Promise<CopyRecord[]> 
   }
   for (const year of years) {
     let names: string[] = []
+    if ((await statKind(fs, `${root}/${year}`)) === 'file') continue
     try {
       names = (await listNames(fs, `${root}/${year}`)).filter((n) => /^copies-.*\.json$/i.test(n)).sort()
     } catch (e) {
@@ -293,6 +349,8 @@ export interface CopiesProbe {
   rootExists: boolean
   /** 目标目录名（/copies 下的一级目录），未按目标过滤 */
   targets: string[]
+  /** /copies 下的一级项里其实是文件的（不该当目录去 readdir） */
+  files?: string[]
 }
 
 /**
@@ -304,19 +362,17 @@ export async function probeCopiesRoot(): Promise<CopiesProbe> {
   const fs = getFs()
   for (const dir of [COPIES_ROOT, `${COPIES_ROOT}/`]) {
     try {
-      const entries = await fs.readdir(dir)
-      const targets = (entries || [])
-        .map((e: any) => (typeof e === 'string' ? e : String(e?.name ?? e)))
-        .map((name: string) => name.replace(/^\.\//, ''))
-        .filter(Boolean)
-      return { rootExists: true, targets }
+      const entries = await listEntries(fs, dir)
+      const targets = entries.filter((e) => !e.name.startsWith('.')).map((e) => e.name)
+      const files = entries.filter((e) => e.isDir === false).map((e) => e.name)
+      return { rootExists: true, targets, files }
     } catch (e) {
       if (isMissing(e)) continue
       if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
       throw pathError(dir, e)
     }
   }
-  return { rootExists: false, targets: [] }
+  return { rootExists: false, targets: [], files: [] }
 }
 
 /** 逐路径探测 readdir，用于定位「哪个目录的项表坏了」。只读，不改数据。 */
@@ -336,21 +392,32 @@ export async function probePaths(
   return out
 }
 
-/** 读所有目标的副本记录 + 目标名映射（目标目录名 → targetId） */export async function readAllCopies(): Promise<{
+/** 读所有目标的副本记录 + 目标名映射（目标目录名 → targetId） */
+export async function readAllCopies(): Promise<{
   records: CopyRecord[]
   targets: Map<string, string>
+  /** 读失败被跳过的目标：单个目标坏掉不影响其它目标，也不该让整页报错 */
+  skipped: Array<{ targetKey: string; error: string }>
 }> {
   const targets = new Map<string, string>()
   const records: CopyRecord[] = []
+  const skipped: Array<{ targetKey: string; error: string }> = []
   for (const key of await listCopyTargets()) {
-    const list = await readCopyRecords(key)
+    let list: CopyRecord[] = []
+    try {
+      list = await readCopyRecords(key)
+    } catch (e) {
+      if (isRemoteStorageAuthError(e)) throw new RsAuthError('读取副本权限不足')
+      skipped.push({ targetKey: key, error: String((e as any)?.message || e) })
+      continue
+    }
     for (const record of list) {
       targets.set(safeKey(record.targetId), record.targetId)
       records.push(record)
     }
     if (!targets.has(key) && list.length === 0) targets.set(key, key)
   }
-  return { records, targets }
+  return { records, targets, skipped }
 }
 
 /** 读网盘登记（只取显示 URL 需要的字段）；失败返回空数组 */

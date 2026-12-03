@@ -68,7 +68,7 @@ import {
 import { readUfsYearsCache, writeUfsYearsCache } from './cache'
 import { isDirStructGroupReady, onDirStructGroupChange, DIR_STRUCT_APP_ID, getDirStructGroup } from '@/lib/dir-struct-group'
 import { deleteDataGroupLocalStore, dataGroupLocalStoreName } from 'zen-fs-config'
-import { repairLocalStores, listLocalStoreNames, repairPathListing, type RepairOutcome } from './local-store-repair'
+import { repairLocalStores, listLocalStoreNames, type RepairOutcome } from './local-store-repair'
 
 const TAG_MAP_EMPTY: Record<string, string[]> = {}
 
@@ -140,14 +140,14 @@ export default function UfsView({
     ms?: number
     error?: string
     stack?: string
+    /** 个别目标读失败被跳过（其余目标照常显示） */
+    skipped?: Array<{ targetKey: string; error: string }>
   } | null>(null)
   const [copyNonce, setCopyNonce] = useState(0)
   const [syncReady, setSyncReady] = useState(() => isDirStructGroupReady())
   const [cacheResetArmed, setCacheResetArmed] = useState(false)
   const [cacheResetting, setCacheResetting] = useState(false)
   const [probeResult, setProbeResult] = useState<Array<{ path: string; ok: boolean; count?: number; error?: string }> | null>(null)
-  /** 自动定点修复的结果说明（修好会重载，修不了会说明原因） */
-  const [autoFix, setAutoFix] = useState('')
   const probeDirs = useCallback(async () => {
     try {
       setProbeResult(await probePaths(['/', '/struct', '/ufs', '/copies']))
@@ -242,7 +242,7 @@ export default function UfsView({
         }
         const probe = await probeCopiesRoot()
         if (!alive) return
-        const [{ records }, drives] = await Promise.all([readAllCopies(), readDriveTargets()])
+        const [{ records, skipped }, drives] = await Promise.all([readAllCopies(), readDriveTargets()])
         if (!alive) return
         const map = new Map<string, DriveTarget>()
         for (const entry of drives) map.set(entry.dir, entry)
@@ -253,6 +253,7 @@ export default function UfsView({
           records: records.length,
           targets: new Set(records.map((r) => r.targetId)).size,
           targetsOnDisk: probe.targets.length,
+          skipped,
           ms: Date.now() - started,
         })
       } catch (e) {
@@ -320,28 +321,17 @@ export default function UfsView({
     }
   }, [storeScanning, storeName])
 
-  // 出错时自动诊断：逐目录探测 + 全库扫描，直接给出结论，不需要用户点按钮
+  // 出错时自动诊断：逐目录探测 + 全库扫描。只读，不改任何数据。
   useEffect(() => {
     if (copyInfo?.phase !== 'error') return
     let alive = true
     void (async () => {
       try {
-        // 1) 目录表损坏（Cannot convert … to a BigInt）：按错误的路径定点修好那一个目录
         const errText = copyInfo.error || ''
         const hit = /读取\s+(\/[^\s：]*)\s*失败/.exec(errText)
-        if (/Cannot convert|BigInt/i.test(errText) && hit) {
-          const fixed = await repairPathListing(storeName(), hit[1])
-          if (!alive) return
-          if (fixed?.fixed) {
-            setAutoFix(`已定位并修复目录表：${fixed.path}（原内容：${fixed.preview?.slice(0, 60) || '空'}）。正在重新加载…`)
-            setTimeout(() => window.location.reload(), 1500)
-            return
-          }
-          if (fixed && !fixed.fixed) {
-            setAutoFix(`定点修复未生效：${fixed.reason}（${fixed.path}）`)
-          }
-        }
-        const probe = await probePaths(['/', '/struct', '/ufs', '/copies'])
+        const paths = ['/', '/struct', '/ufs', '/copies']
+        if (hit && !paths.includes(hit[1])) paths.push(hit[1])
+        const probe = await probePaths(paths)
         if (!alive) return
         setProbeResult(probe)
         const names = await listLocalStoreNames([storeName()])
@@ -616,6 +606,11 @@ export default function UfsView({
             {copyInfo.phase === 'ok' && `副本：${copyInfo.records} 条记录 · ${copyInfo.targets} 个目标${typeof copyInfo.ms === 'number' ? ` · 读取 ${copyInfo.ms}ms` : ''}`}
             {copyInfo.phase === 'error' && `副本：读取失败：${copyInfo.error}`}
           </span>
+          {!!copyInfo.skipped?.length && (
+            <span className="text-amber-200/70">
+              （已跳过 {copyInfo.skipped.length} 个读不了的目标：{copyInfo.skipped.map((s) => s.targetKey).join('、')}）
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setCopyNonce((n) => n + 1)}
@@ -633,12 +628,10 @@ export default function UfsView({
       {copyInfo?.phase === 'error' && /to a bigint/i.test(copyInfo.error || '') && (
         <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-[12px] space-y-2">
           <div className="text-amber-200/90">
-            本地目录表损坏：zenfs 的某个目录槽被文件内容覆盖，readdir 解码时报
-            “Cannot convert … to a BigInt”。远端数据不受影响，就地重置那一个槽即可。
+            readdir 解码目录表时报 “Cannot convert … to a BigInt”。两种可能：一种是那个路径
+            其实是文件、被当成目录去解码（数据正常，属读法问题）；另一种是缓存里的目录表真被
+            文件内容覆盖了。下面只做只读诊断，确认是后者才动数据，且只改本机缓存。
           </div>
-          {autoFix && (
-            <div className="rounded bg-sky-400/10 px-2 py-1.5 text-sky-100/90">{autoFix}</div>
-          )}
           {(() => {
             const bad = storeReport?.filter((r) => r.repaired > 0) ?? []
             // ENOENT 只说明该目录本来就不存在，不算故障；真正要定位的是其它错误
@@ -646,15 +639,22 @@ export default function UfsView({
               (p) => !p.ok && !/ENOENT|no such file|not exist|不存在/i.test(p.error || ''),
             )
             const missing = (probeResult ?? []).filter((p) => !p.ok).map((p) => p.path)
+            const hit = /读取\s+(\/[^\s：]*)\s*失败/.exec(copyInfo.error || '')
+            const self = hit ? (probeResult ?? []).find((p) => p.path === hit[1]) : undefined
             let text = ''
-            if (copyInfo.phase === 'error') {
-              if (bad.length) {
-                text = `结论：本地库 ${bad.map((b) => b.dbName).join('、')} 有 ${bad.reduce((n, r) => n + r.repaired, 0)} 个目录项表损坏，点「修复」即可。`
-              } else if (real) {
-                text = `结论：${real.path} 读取时报错（${real.error}），本地库扫描无损坏 → 坏数据在存储后端那一侧，需要远端修复。`
-              } else {
-                text = `结论：目录层没有坏项（${missing.length ? `${missing.join('、')} 本就不存在` : '四个目录都可读'}），失败发生在读取具体文件或解析记录阶段 —— 看下面「读取 … 失败」那行给出的完整路径。`
-              }
+            if (bad.length) {
+              text = `结论：本地库 ${bad.map((b) => b.dbName).join('、')} 有 ${bad.reduce((n, r) => n + r.repaired, 0)} 个目录项表损坏（${bad
+                .flatMap((b) => b.details.map((d) => d.path || `ino ${d.ino}`))
+                .join('、')}），点「修复」才动数据。`
+            } else if (real) {
+              text = `结论：${real.path} 读取时报错（${real.error}），本地库扫描无损坏 → 坏数据在存储后端那一侧，需要远端修复。`
+            } else if (self && hit) {
+              text =
+                self.ok
+                  ? `结论：${hit[1]} 能正常 readdir（${self.count} 项），本地库也没坏。之前那次失败多半是缓存或同步过程中的瞬时状态，重试即可。`
+                  : `结论：${hit[1]} 读不出来（${self.error}），本地库扫描无损坏 → 这个路径上的数据不是标准目录表。`
+            } else {
+              text = `结论：目录层没有坏项（${missing.length ? `${missing.join('、')} 本就不存在` : '探测的目录都可读'}），失败发生在读取具体文件或解析记录阶段 —— 看下面「读取 … 失败」那行给出的完整路径。`
             }
             return text ? (
               <div className="rounded bg-amber-400/10 px-2 py-1.5 text-amber-100/90">{text}</div>
