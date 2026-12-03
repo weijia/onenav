@@ -40,6 +40,7 @@ import {
   copyBadgeOf,
   probeCopiesRoot,
   probePaths,
+  quotaText,
   readAllCopies,
   readDriveTargets,
   volumeFileKey,
@@ -539,6 +540,21 @@ export default function UfsView({
 
   const totalSnapshots = useMemo(() => (years ?? []).reduce((n, y) => n + y.bundles, 0), [years])
 
+  // 网盘信息：登记里的每个目标，附上本目标已有多少条副本
+  const driveRows = useMemo(() => {
+    if (!copies) return [] as Array<DriveTarget & { copies: number }>
+    const counts = new Map<string, number>()
+    for (const record of copies.index.byId.values()) {
+      counts.set(record.targetId, (counts.get(record.targetId) || 0) + 1)
+    }
+    return [...copies.drives.values()]
+      .filter((entry) => entry.visible !== false)
+      .map((entry) => ({ ...entry, copies: counts.get(entry.dir) || 0 }))
+      .sort((a, b) => a.dir.localeCompare(b.dir, 'zh-CN', { numeric: true }))
+  }, [copies])
+
+  const driveCopyTotal = useMemo(() => driveRows.reduce((n, d) => n + d.copies, 0), [driveRows])
+
   const q = query.trim().toLowerCase()
 
   return (
@@ -648,6 +664,47 @@ export default function UfsView({
           >
             {cacheResetting ? '清理中…' : cacheResetArmed ? '再点确认清空本组缓存' : '清本组缓存'}
           </button>
+        </div>
+      )}
+
+      {copies && driveRows.length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+          <span className="text-white/25">
+            网盘 {driveRows.length} 个 · {driveCopyTotal} 条副本
+          </span>
+          {driveRows.map((entry) => {
+            const quota = quotaText(entry)
+            const isDav = String(entry.backend || '').toLowerCase() === 'webdav'
+            return (
+              <span key={entry.dir} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/5">
+                <span className="text-white/40">{entry.backend || '未知'}</span>
+                {entry.url ? (
+                  <a
+                    href={entry.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-white/60 hover:text-white/90 underline decoration-dotted"
+                    title={`${entry.dir}\n${entry.url}\n${
+                      isDav ? 'WebDAV 接口地址：新窗口打开会弹认证框，用网盘账号登录' : '点开在新窗口打开'
+                    }`}
+                  >
+                    {entry.label || entry.dir}
+                  </a>
+                ) : (
+                  <span className="text-white/45" title={`${entry.dir}\n登记里没有 URL，无法派生文件链接`}>
+                    {entry.label || entry.dir}
+                  </span>
+                )}
+                <span
+                  className={`font-mono tabular-nums ${entry.copies ? 'text-emerald-300/70' : 'text-white/25'}`}
+                  title={`${entry.dir} 已有 ${entry.copies} 条副本记录`}
+                >
+                  {entry.copies}
+                </span>
+                {quota && <span className="text-white/25">{quota}</span>}
+              </span>
+            )
+          })}
         </div>
       )}
 

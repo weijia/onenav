@@ -37,15 +37,27 @@ export interface CopyRecord {
   publishedAt?: number
   status?: CopyStatus
   verifiedAt?: number
+  /** 定位方式：'share'=有分享页；缺省=按网盘登记现拼 */
+  locator?: string
+  /** 发布端写入的分享信息（蓝奏等）：有 url 就能直接点开 */
+  share?: { url?: string; code?: string; note?: string } | null
 }
 
-/** 网盘登记里显示 URL 需要的字段（只读） */
+/** 网盘登记里显示 URL / 账号 / 配额需要的字段（只读） */
 export interface DriveTarget {
   dir: string
   name?: string
   url?: string
   remotePath?: string
   backend?: string
+  /** 账号标识（邮箱 / 手机号 / 网盘昵称） */
+  label?: string
+  username?: string
+  upQuota?: string | null
+  downQuota?: string | null
+  upRemaining?: string | null
+  downRemaining?: string | null
+  visible?: boolean
 }
 
 interface GroupPromisesFs {
@@ -420,24 +432,48 @@ export async function readAllCopies(): Promise<{
   return { records, targets, skipped }
 }
 
-/** 读网盘登记（只取显示 URL 需要的字段）；失败返回空数组 */
+/**
+ * 读网盘登记（只取显示需要的字段）；失败返回空数组。
+ *
+ * 登记文件的键是 `entries`（与 zip-browser web/drive-cache-store.js 同一份结构）；
+ * 早期这里读的是 `targets`，恒为空数组，于是所有 WebDAV 目标都拼不出 URL。
+ * 两种键都接受，优先 `entries`。
+ */
 export async function readDriveTargets(): Promise<DriveTarget[]> {
   try {
     const fs = getFs()
     const doc = JSON.parse(await readText(fs, DRIVE_REGISTRY))
-    const list = Array.isArray(doc?.targets) ? doc.targets : []
+    const list = Array.isArray(doc?.entries) ? doc.entries : Array.isArray(doc?.targets) ? doc.targets : []
     return list
       .filter((t: any) => t && typeof t.dir === 'string' && t.dir)
-      .map((t: any) => ({
-        dir: String(t.dir),
-        name: typeof t.name === 'string' ? t.name : '',
-        url: typeof t.url === 'string' ? t.url : '',
-        remotePath: typeof t.remotePath === 'string' ? t.remotePath : '',
-        backend: typeof t.backend === 'string' ? t.backend : '',
-      }))
+      .map((t: any) => {
+        const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+        return {
+          dir: String(t.dir),
+          name: str(t.name),
+          url: str(t.url),
+          remotePath: str(t.remotePath),
+          backend: str(t.backend),
+          label: str(t.label) || str(t.name),
+          username: str(t.username),
+          upQuota: str(t.upQuota) || null,
+          downQuota: str(t.downQuota) || null,
+          upRemaining: str(t.upRemaining) || null,
+          downRemaining: str(t.downRemaining) || null,
+          visible: t.visible !== false,
+        }
+      })
   } catch {
     return []
   }
+}
+
+/** 配额文案：1G↑ / 3G↓，没有就返回空串 */
+export function quotaText(entry: DriveTarget | undefined | null): string {
+  const up = entry?.upQuota || ''
+  const down = entry?.downQuota || ''
+  if (!up && !down) return ''
+  return [up && `↑${up}`, down && `↓${down}`].filter(Boolean).join(' ')
 }
 
 /** 派生远端 URL（与 zip-browser remoteUrlFor 同规则），只用于显示 */
@@ -468,6 +504,22 @@ export function remoteUrlFor(entry: DriveTarget | undefined | null, remotePath: 
   }
   const encoded = clean.split('/').map((part) => encodeURIComponent(part)).join('/')
   return `${root}${prefix}/${encoded}`
+}
+
+/**
+ * 副本行该显示哪个链接。
+ * 优先用记录自带的分享页（蓝奏云发布时写进 share.url），没有再按网盘登记现拼。
+ * WebDAV 的 dav 地址是接口地址，打开会弹 Basic Auth，所以标出来，不当作分享页。
+ */
+export function copyLinkOf(
+  record: CopyRecord,
+  entry?: DriveTarget | null,
+): { url: string; code: string; needAuth: boolean } {
+  const shareUrl = String(record?.share?.url || '')
+  if (shareUrl) return { url: shareUrl, code: String(record?.share?.code || ''), needAuth: false }
+  const derived = remoteUrlFor(entry, record?.remotePath || '')
+  const backend = String(entry?.backend || record?.targetKind || '').toLowerCase()
+  return { url: derived, code: '', needAuth: !!derived && backend === 'webdav' }
 }
 
 /** 远端目录树（读时聚合，不在数据组里落盘） */

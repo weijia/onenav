@@ -9,7 +9,8 @@ import { ChevronDown, ChevronRight, ExternalLink, File as FileIcon, Folder, X } 
 import { formatMtime, formatSize } from './format'
 import {
   buildRemoteTree,
-  remoteUrlFor,
+  copyLinkOf,
+  quotaText,
   statusText,
   type CopyRecord,
   type DriveTarget,
@@ -84,6 +85,14 @@ function DirBranch({
   )
 }
 
+/** 目标徽标配色：按后端区分，同一文件在两盘的记录一眼能分开 */
+function backendChipClass(backend?: string): string {
+  const value = String(backend || '').toLowerCase()
+  if (value === 'lanzou') return 'bg-sky-400/15 text-sky-200/80'
+  if (value === 'webdav') return 'bg-violet-400/20 text-violet-200/85'
+  return 'bg-white/10 text-white/50'
+}
+
 function FileRow({
   record,
   depth,
@@ -94,8 +103,9 @@ function FileRow({
   drives: Map<string, DriveTarget>
 }) {
   const entry = drives.get(record.targetId)
-  const url = remoteUrlFor(entry, record.remotePath)
+  const link = copyLinkOf(record, entry)
   const published = formatMtime(record.publishedAt)
+  const targetName = entry?.label || entry?.dir || record.targetId
   return (
     <div
       className="flex items-center gap-1.5 py-0.5 pr-1 rounded hover:bg-white/5 flex-wrap"
@@ -108,22 +118,29 @@ function FileRow({
       <span className={`shrink-0 px-1 py-0.5 rounded text-[10px] leading-none ${statusClass(record.status)}`}>
         {statusText(record.status)}
       </span>
+      <span
+        className={`shrink-0 px-1 py-0.5 rounded text-[10px] leading-none ${backendChipClass(entry?.backend || record.targetKind)}`}
+        title={[record.targetId, entry?.backend, entry?.label, entry?.url].filter(Boolean).join(' · ')}
+      >
+        {targetName}
+      </span>
       <span className="text-white/35 text-[11px] font-mono tabular-nums shrink-0">{formatSize(record.size ?? 0)}</span>
       <span className="text-white/30 text-[11px] truncate max-w-[40%]" title={record.remotePath}>
         {record.remotePath}
       </span>
       {published && <span className="text-white/25 text-[11px] shrink-0">发布 {published}</span>}
-      {url && (
+      {link.url && (
         <a
-          href={url}
+          href={link.url}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
           className="shrink-0 flex items-center gap-0.5 text-sky-300/70 hover:text-sky-200 text-[11px]"
-          title={url}
+          title={link.needAuth ? `${link.url}\nWebDAV 接口地址：浏览器会弹认证框，用网盘账号登录` : link.url}
         >
           <ExternalLink className="w-3 h-3" />
-          打开
+          打开{link.code ? ` · 提取码 ${link.code}` : ''}
+          {link.needAuth ? '（需认证）' : ''}
         </a>
       )}
     </div>
@@ -180,9 +197,25 @@ export function CopyModal({
         <div className="px-3 py-2 flex items-center gap-1.5 flex-wrap text-[11px] text-white/40">
           {targets.map(([targetId, n]) => {
             const entry = drives.get(targetId)
-            return (
-              <span key={targetId} className="px-1.5 py-0.5 rounded bg-white/5 text-white/50" title={targetId}>
-                {entry?.name || targetId.split(/[\\/]/).pop() || targetId} · {n}
+            const name = entry?.label || entry?.dir || targetId.split(/[\\/]/).pop() || targetId
+            const quota = quotaText(entry)
+            const text = `${name} · ${n}${quota ? ` · ${quota}` : ''}`
+            const title = [targetId, entry?.backend, entry?.label, entry?.url, quota].filter(Boolean).join(' · ')
+            return entry?.url ? (
+              <a
+                key={targetId}
+                href={entry.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-1.5 py-0.5 rounded bg-white/5 text-white/55 hover:bg-white/10 hover:text-white/85 underline decoration-transparent hover:decoration-current decoration-dotted"
+                title={`${title}\n点开在新窗口打开网盘地址`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {text}
+              </a>
+            ) : (
+              <span key={targetId} className="px-1.5 py-0.5 rounded bg-white/5 text-white/45" title={title}>
+                {text}
               </span>
             )
           })}
