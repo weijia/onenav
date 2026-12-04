@@ -1,0 +1,25 @@
+{
+  "events": [
+    {
+      "date": "2026-12-05",
+      "title": "项目周会",
+      "startTime": "09:30",
+      "endTime": "10:30",
+      "category": "work",
+      "body": "确认时间线视图与粘贴导入的验收标准"
+    },
+    {
+      "date": "2026-12-06",
+      "title": "年度体检",
+      "allDay": true,
+      "category": "life",
+      "body": "空腹，带医保卡"
+    },
+    {
+      "date": "2026-12-08",
+      "title": "读书笔记",
+      "category": "note",
+      "body": "《设计数据密集型应用》第 6 章"
+    }
+  ]
+}

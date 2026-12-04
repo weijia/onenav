@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatEventGap, searchCalendarEvents, type CalendarEvent } from './calendar-model'
+import { buildTimelineGroups, formatEventGap, searchCalendarEvents, type CalendarEvent } from './calendar-model'
 
 function event(partial: Partial<CalendarEvent> & Pick<CalendarEvent, 'id' | 'date' | 'title'>): CalendarEvent {
   return {
@@ -64,5 +64,36 @@ describe('formatEventGap', () => {
 
   it('全天/同一时刻的显示', () => {
     expect(formatEventGap(at('2026-11-25', '', true), at('2026-11-25', '', true))).toBe('同一天')
+  })
+})
+
+describe('buildTimelineGroups', () => {
+  const today = '2026-11-26'
+
+  it('按日期分组，标记今天/过去，并给出组间间隔', () => {
+    const groups = buildTimelineGroups(EVENTS, { today })
+    expect(groups.map((g) => g.date)).toEqual(['2026-11-25', '2026-11-26', '2026-12-01'])
+    expect(groups[0].isPast).toBe(true)
+    expect(groups[1].isToday).toBe(true)
+    expect(groups[2].isToday).toBe(false)
+    expect(groups[1].gapFromPrevious).toContain('相隔')
+    expect(groups[0].gapFromPrevious).toBeUndefined()
+  })
+
+  it('范围筛选与倒序', () => {
+    expect(buildTimelineGroups(EVENTS, { today, range: 'upcoming' }).map((g) => g.date)).toEqual(['2026-11-26', '2026-12-01'])
+    expect(buildTimelineGroups(EVENTS, { today, range: 'past' }).map((g) => g.date)).toEqual(['2026-11-25'])
+    expect(buildTimelineGroups(EVENTS, { today, order: 'desc' }).map((g) => g.date)).toEqual(['2026-12-01', '2026-11-26', '2026-11-25'])
+    expect(buildTimelineGroups(EVENTS, { today, order: 'desc' })[0].gapFromPrevious).toBeUndefined()
+  })
+
+  it('组内按时间排序，搜索词复用 AND 过滤', () => {
+    const sameDay = [
+      event({ id: 'late', date: '2026-11-25', title: '晚间散步', allDay: false, startTime: '20:00' }),
+      event({ id: 'early', date: '2026-11-25', title: '早会', allDay: false, startTime: '08:00' }),
+    ]
+    expect(buildTimelineGroups(sameDay, { today })[0].events.map((e) => e.title)).toEqual(['早会', '晚间散步'])
+    expect(buildTimelineGroups(EVENTS, { today, query: '番茄' })).toHaveLength(1)
+    expect(buildTimelineGroups(EVENTS, { today, query: '讨论 番茄' })).toHaveLength(0)
   })
 })

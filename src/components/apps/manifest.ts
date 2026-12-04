@@ -34,7 +34,7 @@ export const APP_MANIFEST: AppMeta[] = [
     name: '在线日历',
     icon: CalendarDays,
     accent: 'from-sky-500 to-indigo-600',
-    description: '按日期记录事件与备忘',
+    description: '月视图 / 时间线，支持粘贴导入事件',
     entry: 'apps/calendar/index.html',
   },
   {

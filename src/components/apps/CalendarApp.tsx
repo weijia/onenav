@@ -1,5 +1,5 @@
 /**
- * 在线日历：月视图 + 选中日期的事件/记录。
+ * 在线日历：月视图 / 时间线视图 + 选中日期的事件/记录 + 粘贴导入。
  *
  * 数据存独立库 onenav-calendar（每条事件一个 cal: 文档），经 universal-sync-v2
  * 与 zen-fs-config v2 数据同步组的文件系统双向同步；不写主库。
@@ -10,10 +10,13 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Clock,
+  List,
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -24,10 +27,20 @@ import {
   shiftMonth,
   todayKey,
 } from '@/lib/calendar-date'
-import { CALENDAR_CATEGORIES, categoryMeta, formatEventGap, searchCalendarEvents, type CalendarEvent } from '@/lib/calendar-model'
+import {
+  CALENDAR_CATEGORIES,
+  categoryMeta,
+  clockLabel,
+  formatEventGap,
+  searchCalendarEvents,
+  type CalendarEvent,
+} from '@/lib/calendar-model'
 import { CALENDAR_SYNCED_EVENT } from '@/lib/calendar-sync'
 import { loadAllEvents, putEvent, removeEvent } from '@/lib/calendar-store'
 import CalendarSyncPanel from '@/components/apps/calendar/CalendarSyncPanel'
+import ImportPanel from '@/components/apps/calendar/ImportPanel'
+import PromptPanel from '@/components/apps/calendar/PromptPanel'
+import TimelineView from '@/components/apps/calendar/TimelineView'
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 const WEEK_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -52,12 +65,6 @@ function draftFromEvent(event: CalendarEvent): Draft {
   return { id, date, title, body, allDay, startTime, endTime, category, color }
 }
 
-function clockLabel(event: CalendarEvent): string {
-  if (event.allDay) return '全天'
-  if (!event.startTime) return '未设时间'
-  return event.endTime ? `${event.startTime} – ${event.endTime}` : event.startTime
-}
-
 export default function CalendarApp() {
   const initial = useMemo(() => new Date(), [])
   const [cursor, setCursor] = useState({ year: initial.getFullYear(), month: initial.getMonth() + 1 })
@@ -68,6 +75,9 @@ export default function CalendarApp() {
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
+  const [view, setView] = useState<'month' | 'timeline'>('month')
+  const [showImport, setShowImport] = useState(false)
+  const [showPrompt, setShowPrompt] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -105,6 +115,7 @@ export default function CalendarApp() {
   const jumpToEvent = (event: CalendarEvent) => {
     setSelectedDate(event.date)
     setCursor({ year: Number(event.date.slice(0, 4)), month: Number(event.date.slice(5, 7)) })
+    setView('month')
   }
 
   const save = async () => {
@@ -155,6 +166,69 @@ export default function CalendarApp() {
           </button>
         </div>
       )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/5 border border-white/10 p-2">
+        <div className="flex gap-1" role="tablist" aria-label="日历视图">
+          <button
+            role="tab"
+            aria-selected={view === 'month'}
+            onClick={() => setView('month')}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors ${
+              view === 'month' ? 'bg-sky-600 text-white' : 'text-white/60 hover:bg-white/10'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4" /> 月视图
+          </button>
+          <button
+            role="tab"
+            aria-selected={view === 'timeline'}
+            onClick={() => setView('timeline')}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors ${
+              view === 'timeline' ? 'bg-sky-600 text-white' : 'text-white/60 hover:bg-white/10'
+            }`}
+          >
+            <List className="w-4 h-4" /> 时间线
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setDraft(emptyDraft(selectedDate))}
+            className="flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm hover:bg-sky-500"
+          >
+            <Plus className="w-4 h-4" /> 新增
+          </button>
+          <button
+            onClick={() => setShowImport((prev) => !prev)}
+            aria-pressed={showImport}
+            className={`flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm ${
+              showImport ? 'bg-white/20 text-white' : 'bg-white/10 text-white/70 hover:bg-white/20'
+            }`}
+          >
+            <ClipboardPaste className="w-4 h-4" /> 粘贴导入
+          </button>
+          <button
+            onClick={() => setShowPrompt((prev) => !prev)}
+            aria-pressed={showPrompt}
+            className={`flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm ${
+              showPrompt ? 'bg-white/20 text-white' : 'bg-white/10 text-white/70 hover:bg-white/20'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" /> Agent 提示词
+          </button>
+        </div>
+      </div>
+
+      {showImport && (
+        <ImportPanel
+          existing={events}
+          onImported={() => {
+            void load()
+            // 导入日期未必在当前月，直接展示时间线更容易核对结果
+            setView('timeline')
+          }}
+        />
+      )}
+      {showPrompt && <PromptPanel />}
 
       <section className="rounded-xl bg-white/5 border border-white/10 p-3">
         <div className="relative">
@@ -228,119 +302,134 @@ export default function CalendarApp() {
         )}
       </section>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <section className="rounded-xl bg-white/5 border border-white/10 p-4">
-          <div className="mb-4 flex items-center justify-between">
-            <button
-              onClick={() => setCursor({ year: initial.getFullYear(), month: initial.getMonth() + 1 })}
-              className="rounded-lg px-3 py-1 text-sm hover:bg-white/10"
-            >
-              今天
-            </button>
-            <div className="flex items-center gap-3">
-              <button onClick={() => changeMonth(-1)} aria-label="上个月" className="rounded-lg p-1 hover:bg-white/10">
-                <ChevronLeft className="w-5 h-5" />
+      {view === 'month' ? (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <section className="rounded-xl bg-white/5 border border-white/10 p-4">
+            <div className="mb-4 flex items-center justify-between">
+              <button
+                onClick={() => setCursor({ year: initial.getFullYear(), month: initial.getMonth() + 1 })}
+                className="rounded-lg px-3 py-1 text-sm hover:bg-white/10"
+              >
+                今天
               </button>
-              <h2 className="min-w-32 text-center text-lg font-medium">
-                {cursor.year} 年 {cursor.month} 月
-              </h2>
-              <button onClick={() => changeMonth(1)} aria-label="下个月" className="rounded-lg p-1 hover:bg-white/10">
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-            <button
-              onClick={() => setDraft(emptyDraft(selectedDate))}
-              className="flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 text-sm hover:bg-sky-500"
-            >
-              <Plus className="w-4 h-4" /> 新增
-            </button>
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 text-center text-xs text-white/50">
-            {WEEKDAYS.map((w) => (
-              <div key={w} className="py-1">周{w}</div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7 gap-1">
-            {cells.map((cell) => {
-              const dayEvents = eventsByDate.get(cell.key) ?? []
-              const selected = cell.key === selectedDate
-              return (
-                <button
-                  key={cell.key}
-                  onClick={() => setSelectedDate(cell.key)}
-                  className={`min-h-16 rounded-lg border p-1 text-left transition-colors ${
-                    selected ? 'border-sky-400 bg-sky-500/20' : 'border-white/10 hover:bg-white/10'
-                  } ${cell.inMonth ? '' : 'opacity-35'}`}
-                >
-                  <div className={`text-sm ${cell.isToday ? 'font-semibold text-sky-300' : ''}`}>{cell.day}</div>
-                  <div className="mt-1 flex flex-wrap gap-0.5">
-                    {dayEvents.slice(0, 4).map((event) => (
-                      <span
-                        key={event.id}
-                        title={event.title}
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: event.color }}
-                      />
-                    ))}
-                    {dayEvents.length > 4 && <span className="text-[11px] text-white/40">+{dayEvents.length - 4}</span>}
-                  </div>
+              <div className="flex items-center gap-3">
+                <button onClick={() => changeMonth(-1)} aria-label="上个月" className="rounded-lg p-1 hover:bg-white/10">
+                  <ChevronLeft className="w-5 h-5" />
                 </button>
-              )
-            })}
-          </div>
-          {loading && <p className="mt-3 text-xs text-white/40">正在读取本地事件…</p>}
-        </section>
-
-        <section className="rounded-xl bg-white/5 border border-white/10 p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h3 className="flex items-center gap-2 text-base font-medium">
-                <CalendarDays className="w-4 h-4 text-sky-300" />
-                {selectedDate}
-              </h3>
-              <p className="text-xs text-white/40">{selectedWeekday ? WEEK_NAMES[selectedWeekday.getDay() === 0 ? 6 : selectedWeekday.getDay() - 1] : ''}</p>
+                <h2 className="min-w-32 text-center text-lg font-medium">
+                  {cursor.year} 年 {cursor.month} 月
+                </h2>
+                <button onClick={() => changeMonth(1)} aria-label="下个月" className="rounded-lg p-1 hover:bg-white/10">
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </div>
+              <button
+                onClick={() => setDraft(emptyDraft(selectedDate))}
+                className="flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 text-sm hover:bg-sky-500"
+              >
+                <Plus className="w-4 h-4" /> 新增
+              </button>
             </div>
-            <button
-              onClick={() => setDraft(emptyDraft(selectedDate))}
-              className="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
-            >
-              <Plus className="w-3.5 h-3.5" /> 记录
-            </button>
-          </div>
 
-          {selectedEvents.length === 0 ? (
-            <p className="py-8 text-center text-sm text-white/40">这一天还没有事件或记录</p>
-          ) : (
-            <ul className="space-y-2">
-              {selectedEvents.map((event) => (
-                <li key={event.id} className="rounded-lg bg-white/5 border border-white/10 p-3">
-                  <div className="flex items-start gap-2">
-                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: event.color }} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium">{event.title}</span>
-                        <span className="flex shrink-0 gap-1">
-                          <button onClick={() => setDraft(draftFromEvent(event))} aria-label="编辑" className="rounded p-1 hover:bg-white/10">
-                            <Pencil className="w-3.5 h-3.5 text-white/60" />
-                          </button>
-                          <button onClick={() => void remove(event)} aria-label="删除" className="rounded p-1 hover:bg-white/10">
-                            <Trash2 className="w-3.5 h-3.5 text-rose-300" />
-                          </button>
-                        </span>
-                      </div>
-                      <p className="mt-1 flex items-center gap-1 text-xs text-white/50">
-                        <Clock className="w-3 h-3" /> {clockLabel(event)} · {categoryMeta(event.category).label}
-                      </p>
-                      {event.body && <p className="mt-2 whitespace-pre-wrap text-sm text-white/70">{event.body}</p>}
-                    </div>
-                  </div>
-                </li>
+            <div className="grid grid-cols-7 gap-1 text-center text-xs text-white/50">
+              {WEEKDAYS.map((w) => (
+                <div key={w} className="py-1">周{w}</div>
               ))}
-            </ul>
-          )}
-        </section>
-      </div>
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {cells.map((cell) => {
+                const dayEvents = eventsByDate.get(cell.key) ?? []
+                const selected = cell.key === selectedDate
+                return (
+                  <button
+                    key={cell.key}
+                    onClick={() => setSelectedDate(cell.key)}
+                    className={`min-h-16 rounded-lg border p-1 text-left transition-colors ${
+                      selected ? 'border-sky-400 bg-sky-500/20' : 'border-white/10 hover:bg-white/10'
+                    } ${cell.inMonth ? '' : 'opacity-35'}`}
+                  >
+                    <div className={`text-sm ${cell.isToday ? 'font-semibold text-sky-300' : ''}`}>{cell.day}</div>
+                    <div className="mt-1 flex flex-wrap gap-0.5">
+                      {dayEvents.slice(0, 4).map((event) => (
+                        <span
+                          key={event.id}
+                          title={event.title}
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: event.color }}
+                        />
+                      ))}
+                      {dayEvents.length > 4 && <span className="text-[11px] text-white/40">+{dayEvents.length - 4}</span>}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+            {loading && <p className="mt-3 text-xs text-white/40">正在读取本地事件…</p>}
+          </section>
+
+          <section className="rounded-xl bg-white/5 border border-white/10 p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-medium">
+                  <CalendarDays className="w-4 h-4 text-sky-300" />
+                  {selectedDate}
+                </h3>
+                <p className="text-xs text-white/40">{selectedWeekday ? WEEK_NAMES[selectedWeekday.getDay() === 0 ? 6 : selectedWeekday.getDay() - 1] : ''}</p>
+              </div>
+              <button
+                onClick={() => setDraft(emptyDraft(selectedDate))}
+                className="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
+              >
+                <Plus className="w-3.5 h-3.5" /> 记录
+              </button>
+            </div>
+
+            {selectedEvents.length === 0 ? (
+              <p className="py-8 text-center text-sm text-white/40">这一天还没有事件或记录</p>
+            ) : (
+              <ul className="space-y-2">
+                {selectedEvents.map((event) => (
+                  <li key={event.id} className="rounded-lg bg-white/5 border border-white/10 p-3">
+                    <div className="flex items-start gap-2">
+                      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: event.color }} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium">{event.title}</span>
+                          <span className="flex shrink-0 gap-1">
+                            <button onClick={() => setDraft(draftFromEvent(event))} aria-label="编辑" className="rounded p-1 hover:bg-white/10">
+                              <Pencil className="w-3.5 h-3.5 text-white/60" />
+                            </button>
+                            <button onClick={() => void remove(event)} aria-label="删除" className="rounded p-1 hover:bg-white/10">
+                              <Trash2 className="w-3.5 h-3.5 text-rose-300" />
+                            </button>
+                          </span>
+                        </div>
+                        <p className="mt-1 flex items-center gap-1 text-xs text-white/50">
+                          <Clock className="w-3 h-3" /> {clockLabel(event)} · {categoryMeta(event.category).label}
+                        </p>
+                        {event.body && <p className="mt-2 whitespace-pre-wrap text-sm text-white/70">{event.body}</p>}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      ) : (
+        <TimelineView
+          events={events}
+          query={searchQuery}
+          loading={loading}
+          onJumpToDate={(date) => {
+            setSelectedDate(date)
+            setCursor({ year: Number(date.slice(0, 4)), month: Number(date.slice(5, 7)) })
+            setView('month')
+          }}
+          onEdit={(event) => setDraft(draftFromEvent(event))}
+          onRemove={(event) => void remove(event)}
+        />
+      )}
 
       <CalendarSyncPanel onReady={() => void load()} />
 
