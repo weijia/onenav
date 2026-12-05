@@ -276,10 +276,21 @@ input[type="color"]::-webkit-color-swatch {
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.45));
 }
 
+/* 可拖拽卡片本体：长按既不弹系统菜单（iOS callout / Android 打开链接），也不选字、不高亮 */
+.onenav-touch-draggable {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  /* 纵向滚动仍交给浏览器；横向手势不抢，避免 pointercancel 提前打断按住判定 */
+  touch-action: pan-y;
+}
+
 body.onenav-touch-dragging {
   cursor: grabbing;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 body.onenav-touch-dragging [data-onenav-drop][data-dragover='true'] {

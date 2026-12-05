@@ -19,6 +19,8 @@ export default function AppCard({ app, iconSize, borderRadius, nameSize }: AppCa
         width: `${iconSize + 24}px`,
         touchAction: 'manipulation',
         WebkitTouchCallout: 'none',
+        WebkitUserSelect: 'none',
+        WebkitTapHighlightColor: 'transparent',
         userSelect: 'none',
       } as React.CSSProperties}
       title={app.description}

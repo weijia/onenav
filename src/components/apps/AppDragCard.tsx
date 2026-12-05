@@ -40,11 +40,13 @@ export default function AppDragCard({
   return (
     <div
       ref={wrapRef}
-      className="relative"
+      className="relative onenav-touch-draggable"
       draggable
       onDragStart={(event) => writeDragPayload(event, { kind: 'app', id: app.id })}
       // 触屏：按住约 250ms 后卡片抬起跟随手指，松手落到分组/可用应用区
       onPointerDown={(event) => {
+        // 「⋯」按钮上的按住是点菜单，不是拖卡片
+        if ((event.target as HTMLElement).closest('button')) return
         if (wrapRef.current) beginTouchDrag(event, { kind: 'app', id: app.id }, wrapRef.current)
       }}
     >

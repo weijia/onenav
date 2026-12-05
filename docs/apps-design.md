@@ -128,6 +128,7 @@ export function isAppVisible(meta: AppMeta, apps?: Record<string, { hidden: bool
   - 落点靠 DOM 属性，不依赖 React 树：分组容器 `data-onenav-drop="group:<id>"`，组内条目 `data-onenav-drop-index` 用来算插入位置（落点越过卡片中线就插到后面）；`data-onenav-drop="loose"`（「可用应用」区与书签网格）表示移出分组。
   - 鼠标指针直接跳过（桌面继续走原生 DnD）；落点处理在 `MainPage` 里注册一次（`setTouchDropHandler`），复用与桌面相同的 `onDropItem` / `removeItemFromGroup`，因此两条路径的布局结果完全一致。
   - 拖拽结束后浏览器补发的 click 会被拦截一次，避免松手顺带打开应用。
+  - **按住期间就掐掉系统长按菜单**：`pointerdown` 时挂 `contextmenu` / `selectstart` / `dragstart` 的捕获拦截，松手或滑动取消时再撤掉。只在 `startDrag` 之后才拦已经太晚——Android 的「打开链接」菜单、iOS 的 callout 在 300~500ms 就会弹，用户看到的是「按住不放 → 弹出右键菜单」。卡片本体另加 `onenav-touch-draggable`（`-webkit-touch-callout:none`、`user-select:none`、`touch-action:pan-y`），避免选字与长按高亮；「⋯」按钮上的按住不算拖拽。
   - 「整理」模式与「⋯ 移动到分组」菜单保留，作为无法长按（或不想拖动）时的兜底路径。
 - **折叠**：分组有 `collapsed`；整块「可用应用」有 `AppLayout.looseCollapsed`（标题栏本身就是折叠按钮，收起后显示「N 个已收起」，把书签顶上来）。两者都随布局同步、多端一致；`looseCollapsed` 缺省视为展开，保证升级后视觉不变。
 - **兼容**：`layout` 缺失或为空 → 全部应用落在「可用应用」，页面保持旧的平铺「应用」区，老用户升级零感知；只有用户建了分组才切成两段式。

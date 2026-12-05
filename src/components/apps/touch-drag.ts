@@ -32,6 +32,29 @@ let dropHandler: TouchDropHandler | null = null
 let dragging = false
 let holdTimer: number | null = null
 
+/**
+ * 按住期间就要屏蔽浏览器原生手势。
+ *
+ * 系统长按菜单（Android 的「打开链接/复制」、iOS 的 callout）在 300~500ms 就弹，
+ * 比我们 250ms 的抬起判定更早或同时发生；只在 startDrag 之后才拦 contextmenu 已经晚了，
+ * 用户看到的就是「按住不放 → 弹出一个右键菜单」。所以 pointerdown 时就挂上拦截。
+ */
+function blockNativeGesture(event: Event): void {
+  event.preventDefault()
+}
+
+function installPressGuards(): void {
+  document.addEventListener('contextmenu', blockNativeGesture, true)
+  document.addEventListener('selectstart', blockNativeGesture, true)
+  document.addEventListener('dragstart', blockNativeGesture, true)
+}
+
+function removePressGuards(): void {
+  document.removeEventListener('contextmenu', blockNativeGesture, true)
+  document.removeEventListener('selectstart', blockNativeGesture, true)
+  document.removeEventListener('dragstart', blockNativeGesture, true)
+}
+
 /** MainPage 在这里注册落点处理：把「拖到哪」翻译成布局变更 */
 export function setTouchDropHandler(handler: TouchDropHandler | null): void {
   dropHandler = handler
@@ -57,6 +80,8 @@ export function beginTouchDrag(
   const startX = event.clientX
   const startY = event.clientY
 
+  installPressGuards()
+
   const clearHold = () => {
     if (holdTimer !== null) {
       window.clearTimeout(holdTimer)
@@ -65,6 +90,7 @@ export function beginTouchDrag(
     window.removeEventListener('pointermove', onEarlyMove, true)
     window.removeEventListener('pointerup', onEarlyUp, true)
     window.removeEventListener('pointercancel', onEarlyUp, true)
+    removePressGuards()
   }
 
   function onEarlyMove(e: PointerEvent) {
@@ -147,8 +173,8 @@ function startDrag(
     window.removeEventListener('pointermove', onMove, true)
     window.removeEventListener('pointerup', onUp, true)
     window.removeEventListener('pointercancel', onCancel, true)
-    window.removeEventListener('contextmenu', onContextMenu, true)
     document.removeEventListener('touchmove', onTouchMove, false)
+    removePressGuards()
     setZone(null)
     dragging = false
     document.body.classList.remove('onenav-touch-dragging')
@@ -179,15 +205,10 @@ function startDrag(
     e.preventDefault()
   }
 
-  function onContextMenu(e: Event) {
-    e.preventDefault()
-  }
-
   window.addEventListener('pointermove', onMove, true)
   window.addEventListener('pointerup', onUp, true)
   window.addEventListener('pointercancel', onCancel, true)
   document.addEventListener('touchmove', onTouchMove, { passive: false })
-  document.addEventListener('contextmenu', onContextMenu, true)
 }
 
 interface HitResult {
