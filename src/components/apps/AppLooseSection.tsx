@@ -17,6 +17,8 @@ interface AppLooseSectionProps {
   /** 来自公共收藏源的额外外链，仍按原方式渲染在这一区 */
   externalLinks?: Array<{ url: string; title: string }>
   onMoveApp: (appId: string, toGroupId: string | null) => void
+  /** 公共收藏源外链也能「移动到分组」（触屏兜底菜单用） */
+  onMoveExternalLink?: (url: string, title: string, toGroupId: string | null) => void
 }
 
 /** 「可用应用」区：尚未入组的应用，也是拖入分组时的来源池 */
@@ -33,6 +35,7 @@ export default function AppLooseSection({
   nameSize,
   externalLinks = [],
   onMoveApp,
+  onMoveExternalLink,
 }: AppLooseSectionProps) {
   const count = appIds.length + externalLinks.length
   if (count === 0) return null
@@ -82,6 +85,11 @@ export default function AppLooseSection({
               iconSize={iconSize}
               borderRadius={borderRadius}
               nameSize={nameSize}
+              draggable
+              manage={manage}
+              groups={groups}
+              groupId={null}
+              onMoveTo={(targetGroupId) => onMoveExternalLink?.(link.url, link.title, targetGroupId)}
             />
           ))}
         </div>

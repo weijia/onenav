@@ -7,7 +7,7 @@ import type { AppLayoutItem } from '@/types'
 
 export const DRAG_MIME = 'application/x-onenav-item'
 
-export type DragPayload = Pick<AppLayoutItem, 'kind' | 'id' | 'url' | 'title'>
+export type DragPayload = Pick<AppLayoutItem, 'kind' | 'id' | 'url' | 'title' | 'external'>
 
 export function writeDragPayload(event: React.DragEvent, payload: DragPayload): void {
   const data = JSON.stringify(payload)
@@ -43,6 +43,7 @@ export function parseDragPayload(raw: string): DragPayload | null {
     const payload: DragPayload = { kind: parsed.kind, id: parsed.id }
     if (typeof parsed.url === 'string') payload.url = parsed.url
     if (typeof parsed.title === 'string') payload.title = parsed.title
+    if (parsed.external === true) payload.external = true
     return payload
   } catch {
     return null

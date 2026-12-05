@@ -70,6 +70,8 @@ export interface AppLayoutItem {
   url?: string
   title?: string
   order: number
+  /** 来自公共收藏源的外链（不在本地书签库里）：只按 title/url 渲染，不当作「书签已删除」 */
+  external?: boolean
 }
 
 /** 一层分组，不支持嵌套 */

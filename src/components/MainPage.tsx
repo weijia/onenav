@@ -664,6 +664,8 @@ export default function MainPage() {
       id: payload.id,
       url: payload.kind === 'bookmark' ? payload.url ?? payload.id : undefined,
       title: payload.title,
+      // 公共收藏源外链不在本地书签库里，标记一下：组里渲染别当成「书签已删除」
+      external: payload.external ? true : undefined,
     }
     // addItemToGroup 内部会先从其他组摘掉，天然满足「一个条目只在一个组」
     persistLayout(addItemToGroup(appLayout, groupId, base, index))
@@ -695,9 +697,35 @@ export default function MainPage() {
     persistLayout(addItemToGroup(appLayout, toGroupId, { kind: 'app', id: appId }))
   }, [appLayout, persistLayout])
 
+  /** 公共收藏源外链：进组时按「外链书签引用」存（external 标记，不在本地书签库） */
+  const handleMoveExternalLink = useCallback((url: string, title: string, toGroupId: string | null) => {
+    if (toGroupId === null) {
+      persistLayout(removeItemFromGroup(appLayout, '', `bookmark:${url}`))
+      return
+    }
+    persistLayout(addItemToGroup(appLayout, toGroupId, {
+      kind: 'bookmark',
+      id: url,
+      url,
+      title,
+      external: true,
+    }))
+  }, [appLayout, persistLayout])
+
   const dragPayloadForBookmark = useCallback((bookmark: DisplayBookmark) =>
     JSON.stringify({ kind: 'bookmark', id: bookmark.url, url: bookmark.url, title: bookmark.title }),
   [])
+
+  /** 已进组的公共收藏源外链不再重复出现在「可用应用」区（和应用同样的单置位语义） */
+  const looseExternalLinks = useMemo(() => {
+    const grouped = new Set<string>()
+    appLayout.groups.forEach((group) => {
+      group.items.forEach((item) => {
+        if (item.kind === 'bookmark') grouped.add(item.id)
+      })
+    })
+    return giteeApps.filter((link) => !grouped.has(link.url))
+  }, [giteeApps, appLayout.groups])
 
   const currentTagLabel = useMemo(() => {
     if (activeTag === 'onenav') return '常用书签'
@@ -887,8 +915,9 @@ export default function MainPage() {
                     iconSize={appConfig.display.iconSize}
                     borderRadius={appConfig.display.iconBorderRadius}
                     nameSize={appConfig.display.nameSize}
-                    externalLinks={giteeApps}
+                    externalLinks={looseExternalLinks}
                     onMoveApp={handleMoveApp}
+                    onMoveExternalLink={handleMoveExternalLink}
                   />
                 </>
               ) : (

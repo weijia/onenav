@@ -27,7 +27,8 @@ export default function BookmarkRefCard({ item, bookmark, iconSize, borderRadius
   const url = bookmark?.url || item.url || item.id
   const favicon = bookmark?.favicon
   const firstLetter = title.charAt(0).toUpperCase()
-  const missing = !bookmark
+  // 公共收藏源带来的外链本来就不在本地书签库里，不能显示成「已删除」
+  const missing = !bookmark && item.external !== true
 
   return (
     <button

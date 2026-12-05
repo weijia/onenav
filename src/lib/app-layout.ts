@@ -61,6 +61,7 @@ function normalizeItem(raw: unknown): AppLayoutItem | null {
     if (typeof candidate.title === 'string' && candidate.title.trim()) {
       item.title = candidate.title.trim()
     }
+    if (candidate.external === true) item.external = true
   }
   return item
 }

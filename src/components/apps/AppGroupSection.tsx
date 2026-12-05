@@ -200,7 +200,13 @@ export default function AppGroupSection({
                           ? (event) =>
                               beginTouchDrag(
                                 event,
-                                { kind: 'bookmark', id: entry.id, url: entry.url, title: entry.title },
+                                {
+                                  kind: 'bookmark',
+                                  id: entry.id,
+                                  url: entry.url,
+                                  title: entry.title,
+                                  external: entry.external ? true : undefined,
+                                },
                                 event.currentTarget,
                               )
                           : undefined
@@ -212,6 +218,7 @@ export default function AppGroupSection({
                           id: entry.id,
                           url: entry.url,
                           title: entry.title,
+                          external: entry.external ? true : undefined,
                         })
                       }}
                       onDragOver={(event) => {
