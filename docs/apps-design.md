@@ -126,10 +126,12 @@ export function isAppVisible(meta: AppMeta, apps?: Record<string, { hidden: bool
 - 交互：桌面端用 HTML5 拖拽（`application/x-onenav-item` 载荷）；触屏浏览器根本不触发 HTML5 DnD，改用 **Touch Events** 做等价拖拽（`src/components/apps/touch-drag.ts`）。
   - 为什么是 Touch Events 而不是 Pointer Events：部分安卓 App 内置 WebView 与旧系统浏览器没有（或只有残缺的）PointerEvent，`pointerdown` 不触发时拦截和拖拽全部失效，表现就是「按住不放弹原生菜单」。Touch Events 所有触屏环境都有。
   - 手势：按住卡片约 250ms 抬起一枚跟随手指的幽灵卡 → 拖动 → 松手落点；按下后先滑动超过 8px 视为滚动，直接放弃拖拽，不抢页面手势。拖动期间用非 passive 的 `touchmove` 拦掉滚动/下拉刷新，靠近屏幕上/下边缘时自动滚动 14px。
+  - **长按语义与书签统一**：按住即「拿起」，一直没拖动就松手（按住 ≥400ms）不算拖拽，交给卡片自己处理——书签这时才打开编辑框，应用卡什么都不做。这样「长按编辑」和「长按拖拽」不再互相抢时序（以前书签卡片里那个 500ms 定时器会比 250ms 的抬起更早或同时触发，表现就是「有的能拖、有的长按变改链接」）。
   - 落点靠 DOM 属性，不依赖 React 树：分组容器 `data-onenav-drop="group:<id>"`，组内条目 `data-onenav-drop-index` 用来算插入位置（落点越过卡片中线就插到后面）；`data-onenav-drop="loose"`（「可用应用」区与书签网格）表示移出分组。
   - 落点处理在 `MainPage` 里注册一次（`setTouchDropHandler`），复用与桌面相同的 `onDropItem` / `removeItemFromGroup`，因此两条路径的布局结果完全一致。
   - 拖拽结束后浏览器补发的 click 会被拦截一次，避免松手顺带打开应用。
-  - **按住期间就掐掉系统长按菜单**：`touchstart` 时挂 `contextmenu` / `selectstart` / `dragstart` 的捕获拦截，守到抬手（手指抖动不会提前撤）；同时把卡片里 `<a>` 的 `href` 临时摘掉——有的 WebView 不认 `contextmenu.preventDefault()`，而是原生 `onLongClick` 对链接弹「打开链接」，没有 href 就没菜单可弹。卡片本体另加 `onenav-touch-draggable`（`-webkit-touch-callout:none`、`user-select:none`、`touch-action:pan-y`，并覆盖子孙），避免选字与长按高亮；「⋯」按钮上的按住不算拖拽。
+  - **按住期间就掐掉系统长按菜单**：`touchstart` 时挂 `contextmenu` / `selectstart` / `dragstart` 的捕获拦截，守到抬手（手指抖动不会提前撤）；同时把卡片里 `<a>` 的 `href` 临时摘掉——有的 WebView 不认 `contextmenu.preventDefault()`，而是原生 `onLongClick` 对链接弹「打开链接」，没有 href 就没菜单可弹。卡片本体另加 `onenav-touch-draggable`（`-webkit-touch-callout:none`、`user-select:none`、`touch-action:pan-y`，并覆盖子孙），避免选字与长按高亮；「⋯」按钮上的按住不算拖拽（判据用 `[data-onenav-menu]`，不能用 `closest('button')`，因为应用卡本身就是按钮）。
+  - **应用卡不用 `<a href>`**：安卓浏览器对「链接」有原生长按契约（按住链接弹菜单并取消触摸序列），长按拖拽刚抬起来就被系统接管，表现是「书签能拖、应用拖不动」。`AppCard` 改成 `<button>` + `onClick` 显式 `location.assign`（桌面按住 Ctrl/⌘/Shift 仍是新标签页），与书签卡同为「非链接」，长按不再有原生菜单。
   - 「整理」模式与「⋯ 移动到分组」菜单保留，作为无法长按（或不想拖动）时的兜底路径。
 - **折叠**：分组有 `collapsed`；整块「可用应用」有 `AppLayout.looseCollapsed`（标题栏本身就是折叠按钮，收起后显示「N 个已收起」，把书签顶上来）。两者都随布局同步、多端一致；`looseCollapsed` 缺省视为展开，保证升级后视觉不变。
 - **兼容**：`layout` 缺失或为空 → 全部应用落在「可用应用」，页面保持旧的平铺「应用」区，老用户升级零感知；只有用户建了分组才切成两段式。

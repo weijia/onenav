@@ -2,7 +2,7 @@ import { useState, useRef } from 'react'
 import type { DisplayBookmark } from '@/types'
 import { Edit3, Pin, Globe } from 'lucide-react'
 import { parseDragPayload } from '@/components/apps/drag'
-import { beginTouchDrag, isTouchDragActive } from '@/components/apps/touch-drag'
+import { beginTouchDrag } from '@/components/apps/touch-drag'
 
 interface BookmarkItemProps {
   bookmark: DisplayBookmark
@@ -86,14 +86,17 @@ export default function BookmarkItem({
   }
 
   // 长按处理（移动端）
-  const handleTouchStart = (e: React.TouchEvent) => {
-    e.preventDefault()
+  //
+  // 统一的语义：长按 = 拿起卡片（交给 touch-drag）；长按后一直没拖动再抬手，才算
+  // 「长按菜单」，这时才打开编辑框。之前这里是 500ms 定时器直接开编辑框，
+  // 会和 250ms 的抬起抢时序，表现就是「有的书签能拖、有的长按变成改链接」。
+  const handleTouchStart = () => {
     longPressTriggered.current = false
     touchMoved.current = false
+    // 可拖时由 touch-drag 裁决长按，这里再开一个 500ms 定时器只会抢跑
+    if (dragPayload) return
     longPressTimer.current = window.setTimeout(() => {
       if (touchMoved.current) return
-      // 已经在拖拽（按住 250ms 就抬起卡片了），长按菜单要让位
-      if (isTouchDragActive()) return
       longPressTriggered.current = true
       setShowTooltip(false)
       onEdit?.(bookmark)
@@ -130,7 +133,15 @@ export default function BookmarkItem({
         dragPayload
           ? (event) => {
               const payload = parseDragPayload(dragPayload)
-              if (payload && rootRef.current) beginTouchDrag(event, payload, rootRef.current)
+              if (payload && rootRef.current) {
+                beginTouchDrag(event, payload, rootRef.current, {
+                  // 长按后没拖动就松手 = 用户想改这条书签，这时才弹编辑框
+                  onLongPressNoMove: () => {
+                    setShowTooltip(false)
+                    onEdit?.(bookmark)
+                  },
+                })
+              }
             }
           : undefined
       }

@@ -29,6 +29,8 @@ export const TOUCH_DROP_INDEX_ATTR = 'data-onenav-drop-index'
 
 const HOLD_MS = 250
 const CANCEL_PX = 8
+/** 「有意的长按」判据：抬手时按了这么久、又一直没拖动，才算长按 */
+const LONG_PRESS_MS = 400
 const EDGE_SCROLL_PX = 72
 const EDGE_SCROLL_STEP = 14
 const GROUP_PREFIX = 'group:'
@@ -131,7 +133,11 @@ export function beginTouchDrag(
   event: ReactTouchEvent<HTMLElement>,
   payload: DragPayload,
   dragEl: HTMLElement,
-  options?: { holdMs?: number },
+  options?: {
+    holdMs?: number
+    /** 长按后没拖动就松手时回调（书签用它打开编辑框：长按先能拖，拖不动才算长按菜单） */
+    onLongPressNoMove?: () => void
+  },
 ): void {
   if (event.touches.length !== 1) return
   if (dragging || holdTimer !== null) return
@@ -140,6 +146,8 @@ export function beginTouchDrag(
   const startX = touch.clientX
   const startY = touch.clientY
   const holdMs = options?.holdMs ?? HOLD_MS
+  const pressAt = Date.now()
+  const onLongPressNoMove = options?.onLongPressNoMove
 
   installPressGuards()
   stashAnchorHrefs(dragEl)
@@ -155,7 +163,7 @@ export function beginTouchDrag(
   // 整理模式：按下即拖。少一次「按住不动」，就不给系统长按菜单任何机会
   if (holdMs <= 0) {
     started = true
-    startDrag(payload, dragEl, startX, startY)
+    startDrag(payload, dragEl, startX, startY, { pressAt, startedByHold: false, onLongPressNoMove })
     return
   }
 
@@ -192,7 +200,7 @@ export function beginTouchDrag(
     started = true
     removeEarlyMove()
     removeEarlyEnd()
-    startDrag(payload, dragEl, startX, startY)
+    startDrag(payload, dragEl, startX, startY, { pressAt, startedByHold: true, onLongPressNoMove })
   }, holdMs)
 
   document.addEventListener('touchmove', onEarlyMove, true)
@@ -200,7 +208,20 @@ export function beginTouchDrag(
   document.addEventListener('touchcancel', onEarlyEnd, true)
 }
 
-function startDrag(payload: DragPayload, dragEl: HTMLElement, startX: number, startY: number): void {
+interface StartDragOptions {
+  pressAt: number
+  /** true = 由「按住」定时器抬起（正常模式）；false = 整理模式按下即拖 */
+  startedByHold: boolean
+  onLongPressNoMove?: () => void
+}
+
+function startDrag(
+  payload: DragPayload,
+  dragEl: HTMLElement,
+  startX: number,
+  startY: number,
+  options: StartDragOptions,
+): void {
   const rect = dragEl.getBoundingClientRect()
   const ghost = dragEl.cloneNode(true) as HTMLElement
   ghost.classList.add('onenav-touch-ghost')
@@ -279,8 +300,21 @@ function startDrag(payload: DragPayload, dragEl: HTMLElement, startX: number, st
 
   function onEnd(e: TouchEvent) {
     const t = e.changedTouches[0]
+    const held = Date.now() - options.pressAt
     const hit = moved ? hitTest(t ? t.clientX : lastX, t ? t.clientY : lastY) : { zone: null, target: null }
     cleanup()
+
+    if (!moved) {
+      // 长按之后一直没动，抬手 —— 这不是拖拽，是「长按菜单」：交回给卡片决定（书签=打开编辑框）
+      if (options.startedByHold && options.onLongPressNoMove && held >= LONG_PRESS_MS) {
+        blockNextClick()
+        options.onLongPressNoMove()
+        return
+      }
+      // 只是按久了一点点的轻点：不拦 click，让浏览器照常跳转
+      if (held < LONG_PRESS_MS) return
+    }
+
     blockNextClick()
     if (hit.target && dropHandler) dropHandler(hit.target, payload)
   }
