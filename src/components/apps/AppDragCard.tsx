@@ -42,12 +42,17 @@ export default function AppDragCard({
       ref={wrapRef}
       className="relative onenav-touch-draggable"
       draggable
+      onContextMenu={(event) => event.preventDefault()}
       onDragStart={(event) => writeDragPayload(event, { kind: 'app', id: app.id })}
-      // 触屏：按住约 250ms 后卡片抬起跟随手指，松手落到分组/可用应用区
+      // 触屏：普通模式按住约 250ms 抬起卡片；整理模式按下即拖，少一次「按住不动」
       onPointerDown={(event) => {
         // 「⋯」按钮上的按住是点菜单，不是拖卡片
         if ((event.target as HTMLElement).closest('button')) return
-        if (wrapRef.current) beginTouchDrag(event, { kind: 'app', id: app.id }, wrapRef.current)
+        if (wrapRef.current) {
+          beginTouchDrag(event, { kind: 'app', id: app.id }, wrapRef.current, {
+            holdMs: manage ? 0 : undefined,
+          })
+        }
       }}
     >
       <AppCard app={app} iconSize={iconSize} borderRadius={borderRadius} nameSize={nameSize} />

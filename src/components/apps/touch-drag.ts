@@ -55,6 +55,29 @@ function removePressGuards(): void {
   document.removeEventListener('dragstart', blockNativeGesture, true)
 }
 
+/**
+ * 按压期间把卡片里链接的 href 临时摘掉，等同于「长按到一个非链接元素」。
+ *
+ * 有的手机浏览器/内置 WebView 不看我们 `contextmenu.preventDefault()` 的结果，
+ * 而是由原生 `onLongClick` 对命中的链接弹「打开链接 / 复制链接」菜单；
+ * 那一瞬间 href 不存在，原生就没有链接菜单可给。松手或取消时原样恢复，
+ * 所以普通点击（pointerup 之后才 dispatch click）仍然能正常跳转。
+ */
+function stashAnchorHrefs(root: HTMLElement): void {
+  root.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
+    a.dataset.onenavHref = a.getAttribute('href') ?? ''
+    a.removeAttribute('href')
+  })
+}
+
+function restoreAnchorHrefs(root: HTMLElement): void {
+  root.querySelectorAll<HTMLAnchorElement>('a[data-onenav-href]').forEach((a) => {
+    const href = a.dataset.onenavHref ?? ''
+    if (href) a.setAttribute('href', href)
+    delete a.dataset.onenavHref
+  })
+}
+
 /** MainPage 在这里注册落点处理：把「拖到哪」翻译成布局变更 */
 export function setTouchDropHandler(handler: TouchDropHandler | null): void {
   dropHandler = handler
@@ -72,6 +95,7 @@ export function beginTouchDrag(
   event: ReactPointerEvent<HTMLElement>,
   payload: DragPayload,
   dragEl: HTMLElement,
+  options?: { holdMs?: number },
 ): void {
   if (event.pointerType === 'mouse') return
   if (dragging || holdTimer !== null) return
@@ -79,18 +103,26 @@ export function beginTouchDrag(
   const pointerId = event.pointerId
   const startX = event.clientX
   const startY = event.clientY
+  const holdMs = options?.holdMs ?? HOLD_MS
 
   installPressGuards()
+  stashAnchorHrefs(dragEl)
 
+  // 整理模式：按下即拖。少一次「按住不动」，就不给系统长按菜单任何机会
+  if (holdMs <= 0) {
+    startDrag(payload, dragEl, startX, startY, pointerId)
+    return
+  }
+
+  // 手指按下时总会有一点点抖动：滑动判定只用来取消「长按抬起」，
+  // 拦截不能跟着撤——否则用户手指稍微动 9px，系统菜单就在第 400ms 弹出来了。
+  // 拦截要一直守到这次触摸结束（pointerup / pointercancel）。
   const clearHold = () => {
     if (holdTimer !== null) {
       window.clearTimeout(holdTimer)
       holdTimer = null
     }
     window.removeEventListener('pointermove', onEarlyMove, true)
-    window.removeEventListener('pointerup', onEarlyUp, true)
-    window.removeEventListener('pointercancel', onEarlyUp, true)
-    removePressGuards()
   }
 
   function onEarlyMove(e: PointerEvent) {
@@ -99,7 +131,15 @@ export function beginTouchDrag(
   }
 
   function onEarlyUp(e: PointerEvent) {
-    if (e.pointerId === pointerId) clearHold()
+    if (e.pointerId !== pointerId) return
+    clearHold()
+    window.removeEventListener('pointerup', onEarlyUp, true)
+    window.removeEventListener('pointercancel', onEarlyUp, true)
+    // 没有进入拖拽（只是点了/滚了）：抬手时才把原生手势拦截撤掉，链接也恢复
+    if (!dragging) {
+      restoreAnchorHrefs(dragEl)
+      removePressGuards()
+    }
   }
 
   holdTimer = window.setTimeout(() => {
@@ -108,7 +148,7 @@ export function beginTouchDrag(
     window.removeEventListener('pointerup', onEarlyUp, true)
     window.removeEventListener('pointercancel', onEarlyUp, true)
     startDrag(payload, dragEl, startX, startY, pointerId)
-  }, HOLD_MS)
+  }, holdMs)
 
   window.addEventListener('pointermove', onEarlyMove, true)
   window.addEventListener('pointerup', onEarlyUp, true)
@@ -154,6 +194,8 @@ function startDrag(
 
   dragging = true
   let zoneEl: HTMLElement | null = null
+  // 没真正移动过就松手 = 只是想点一下（或整理模式下误按），不当作一次「拖动落位」
+  let moved = false
 
   const setZone = (node: HTMLElement | null) => {
     if (zoneEl && zoneEl !== node) zoneEl.removeAttribute('data-dragover')
@@ -174,6 +216,7 @@ function startDrag(
     window.removeEventListener('pointerup', onUp, true)
     window.removeEventListener('pointercancel', onCancel, true)
     document.removeEventListener('touchmove', onTouchMove, false)
+    restoreAnchorHrefs(dragEl)
     removePressGuards()
     setZone(null)
     dragging = false
@@ -183,12 +226,13 @@ function startDrag(
 
   function onMove(e: PointerEvent) {
     if (e.pointerId !== pointerId) return
+    moved = true
     moveGhost(e.clientX, e.clientY)
   }
 
   function onUp(e: PointerEvent) {
     if (e.pointerId !== pointerId) return
-    const hit = hitTest(e.clientX, e.clientY)
+    const hit = moved ? hitTest(e.clientX, e.clientY) : { zone: null, target: null }
     cleanup()
     blockNextClick()
     if (hit.target && dropHandler) dropHandler(hit.target, payload)

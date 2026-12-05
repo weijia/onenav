@@ -276,12 +276,18 @@ input[type="color"]::-webkit-color-swatch {
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.45));
 }
 
-/* 可拖拽卡片本体：长按既不弹系统菜单（iOS callout / Android 打开链接），也不选字、不高亮 */
-.onenav-touch-draggable {
+/* 可拖拽卡片本体：长按既不弹系统菜单（iOS callout / Android 打开链接），也不选字、不高亮。
+   callout / user-select 不继承，所以要把子孙元素（图标 svg、应用名）一起带上，
+   否则按在图标上时 iOS 仍按「链接/图片」弹 callout。 */
+.onenav-touch-draggable,
+.onenav-touch-draggable * {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+.onenav-touch-draggable {
   /* 纵向滚动仍交给浏览器；横向手势不抢，避免 pointercancel 提前打断按住判定 */
   touch-action: pan-y;
 }
