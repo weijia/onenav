@@ -1,6 +1,8 @@
 import { useState, useRef } from 'react'
 import type { DisplayBookmark } from '@/types'
 import { Edit3, Pin, Globe } from 'lucide-react'
+import { parseDragPayload } from '@/components/apps/drag'
+import { beginTouchDrag, isTouchDragActive } from '@/components/apps/touch-drag'
 
 interface BookmarkItemProps {
   bookmark: DisplayBookmark
@@ -34,6 +36,7 @@ export default function BookmarkItem({
   const longPressTimer = useRef<number | null>(null)
   const longPressTriggered = useRef(false)
   const touchMoved = useRef(false)
+  const rootRef = useRef<HTMLDivElement>(null)
 
   const firstLetter = bookmark.title.charAt(0).toUpperCase()
 
@@ -89,6 +92,8 @@ export default function BookmarkItem({
     touchMoved.current = false
     longPressTimer.current = window.setTimeout(() => {
       if (touchMoved.current) return
+      // 已经在拖拽（按住 250ms 就抬起卡片了），长按菜单要让位
+      if (isTouchDragActive()) return
       longPressTriggered.current = true
       setShowTooltip(false)
       onEdit?.(bookmark)
@@ -117,8 +122,18 @@ export default function BookmarkItem({
 
   return (
     <div
+      ref={rootRef}
       className="relative flex flex-col items-center gap-1.5 group w-full"
       draggable={!!dragPayload}
+      // 触屏拖拽：有分组时按住卡片即可拖进分组（书签本身留在这里，组里只存引用）
+      onPointerDown={
+        dragPayload
+          ? (event) => {
+              const payload = parseDragPayload(dragPayload)
+              if (payload && rootRef.current) beginTouchDrag(event, payload, rootRef.current)
+            }
+          : undefined
+      }
       onDragStart={
         dragPayload
           ? (event) => {

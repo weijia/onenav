@@ -538,7 +538,8 @@ export async function saveAppConfigToPouch(config: Omit<AppConfigDoc, '_id' | 't
     console.log('[PouchDB] saveAppConfigToPouch: 检查现有文档:', id)
     const existing = await database.get(id).catch(() => null)
     console.log('[PouchDB] saveAppConfigToPouch: 现有文档:', existing ? '存在' : '不存在')
-    
+
+    const previous = existing as (AppConfigDoc & { _rev?: string }) | null
     const doc: AppConfigDoc = {
       _id: id,
       type: 'app-config',
@@ -549,9 +550,10 @@ export async function saveAppConfigToPouch(config: Omit<AppConfigDoc, '_id' | 't
       bookmarkPath: config.bookmarkPath,
       autoRefreshInterval: config.autoRefreshInterval,
       pinnedBookmarks: config.pinnedBookmarks,
-      // apps 与 layout 都必须随文档写入，否则同步到远端后布局/可见性会丢失
-      apps: config.apps,
-      layout: config.layout,
+      // apps 与 layout 都必须随文档写入，否则同步到远端后布局/可见性会丢失。
+      // 调用方只带部分字段时（例如只改固定书签）回退到旧文档的值，避免一次覆盖把分组抹掉。
+      apps: config.apps ?? previous?.apps,
+      layout: config.layout ?? previous?.layout,
       updatedAt: Date.now(),
     }
     

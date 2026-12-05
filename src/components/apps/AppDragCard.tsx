@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Check, MoreVertical } from 'lucide-react'
 import type { AppMeta } from './manifest'
 import AppCard from './AppCard'
 import { writeDragPayload } from './drag'
+import { beginTouchDrag } from './touch-drag'
 
 interface AppDragCardProps {
   app: AppMeta
@@ -34,12 +35,18 @@ export default function AppDragCard({
   onMoveTo,
 }: AppDragCardProps) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
 
   return (
     <div
+      ref={wrapRef}
       className="relative"
       draggable
       onDragStart={(event) => writeDragPayload(event, { kind: 'app', id: app.id })}
+      // 触屏：按住约 250ms 后卡片抬起跟随手指，松手落到分组/可用应用区
+      onPointerDown={(event) => {
+        if (wrapRef.current) beginTouchDrag(event, { kind: 'app', id: app.id }, wrapRef.current)
+      }}
     >
       <AppCard app={app} iconSize={iconSize} borderRadius={borderRadius} nameSize={nameSize} />
 

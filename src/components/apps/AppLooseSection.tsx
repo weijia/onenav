@@ -38,7 +38,7 @@ export default function AppLooseSection({
   if (count === 0) return null
 
   return (
-    <div className="mb-7">
+    <div className="mb-7" data-onenav-drop="loose">
       {/* 标题栏本身即折叠按钮：这一区常年占一整行图标，收起后书签能顶上来 */}
       <button
         type="button"

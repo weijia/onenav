@@ -7,6 +7,7 @@ import type { AppMeta } from './manifest'
 import AppDragCard from './AppDragCard'
 import BookmarkRefCard from './BookmarkRefCard'
 import { hasDragPayload, readDragPayload, writeDragPayload, type DragPayload } from './drag'
+import { beginTouchDrag } from './touch-drag'
 
 interface AppGroupSectionProps {
   groups: ResolvedGroup[]
@@ -95,6 +96,7 @@ export default function AppGroupSection({
           return (
             <section
               key={group.id}
+              data-onenav-drop={`group:${group.id}`}
               className={`rounded-xl border px-2.5 py-2.5 transition-colors ${
                 isDropTarget ? 'border-emerald-300/50 bg-emerald-400/10' : 'border-white/10 bg-white/[0.03]'
               }`}
@@ -186,11 +188,23 @@ export default function AppGroupSection({
                   {group.entries.length === 0 && (
                     <p className="py-4 text-xs text-white/35">把下面「可用应用」里的应用拖进来，或从书签区拖一个书签过来</p>
                   )}
-                  {group.entries.map((entry) => (
+                  {group.entries.map((entry, entryIndex) => (
                     <div
                       key={itemKey(entry)}
                       className="relative"
                       draggable
+                      data-onenav-drop-index={entryIndex}
+                      // 组内的书签引用也能用触屏拖走：换组或拖回书签区即移出
+                      onPointerDown={
+                        entry.kind === 'bookmark'
+                          ? (event) =>
+                              beginTouchDrag(
+                                event,
+                                { kind: 'bookmark', id: entry.id, url: entry.url, title: entry.title },
+                                event.currentTarget,
+                              )
+                          : undefined
+                      }
                       onDragStart={(event) => {
                         // 组内条目也能再次拖动：应用去别的组，书签也能换组
                         writeDragPayload(event, {
@@ -259,9 +273,9 @@ export default function AppGroupSection({
         })}
       </div>
 
-      {/* 组间排序的视觉提示：拖动时高亮说明（无拖拽库时靠 HTML5 DnD + 上移/下移按钮） */}
+      {/* 组间排序的视觉提示：拖动时高亮说明（桌面 HTML5 DnD、触屏长按拖拽，另有上移/下移按钮兜底） */}
       <p className="mt-2 flex items-center gap-1 px-2 text-[10px] text-white/25">
-        <GripVertical className="w-3 h-3" /> 拖动卡片可换组或调序；手机端请用「整理」里的「⋯」
+        <GripVertical className="w-3 h-3" /> 拖动卡片可换组或调序；手机上按住卡片约半秒再拖，或用「整理」里的「⋯」
       </p>
     </div>
   )

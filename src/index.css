@@ -269,3 +269,22 @@ input[type="color"]::-webkit-color-swatch {
     animation: none;
   }
 }
+
+/* 触屏拖拽：幽灵卡片 + 放置区高亮（桌面 HTML5 拖拽的落点高亮由组件自己管） */
+.onenav-touch-ghost {
+  transition: none !important;
+  filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.45));
+}
+
+body.onenav-touch-dragging {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.onenav-touch-dragging [data-onenav-drop][data-dragover='true'] {
+  outline: 2px dashed rgba(52, 211, 153, 0.65);
+  outline-offset: 2px;
+  background-color: rgba(52, 211, 153, 0.1);
+  border-radius: 12px;
+}

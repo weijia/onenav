@@ -23,11 +23,13 @@ import { APP_MANIFEST, isAppVisible } from '@/components/apps/manifest'
 import AppGroupSection from '@/components/apps/AppGroupSection'
 import AppLooseSection from '@/components/apps/AppLooseSection'
 import { type DragPayload } from '@/components/apps/drag'
+import { setTouchDropHandler } from '@/components/apps/touch-drag'
 import {
   addGroup,
   addItemToGroup,
   createEmptyAppLayout,
   moveGroup,
+  normalizeAppLayout,
   removeGroup,
   removeItemFromGroup,
   renameGroup,
@@ -251,7 +253,12 @@ export default function MainPage() {
           const webdavConfig = await fetchAppConfig(wdav)
           if (webdavConfig) {
             mergedApps = unionAppsVisibility(mergedApps, webdavConfig.apps)
-            config = { ...webdavConfig, apps: mergedApps }
+            // WebDAV 的 config.json 可能来自没写 layout 的旧版本：这时保留本地分组，别被一次 pull 抹掉
+            config = {
+              ...webdavConfig,
+              apps: mergedApps,
+              layout: webdavConfig.layout ? normalizeAppLayout(webdavConfig.layout) : config.layout,
+            }
             setAppConfig(config)
             if (config.pinnedBookmarks?.length) {
               setPinnedUrls(config.pinnedBookmarks)
@@ -665,6 +672,19 @@ export default function MainPage() {
   const handleRemoveGroupItem = useCallback((groupId: string, key: string) => {
     persistLayout(removeItemFromGroup(appLayout, groupId, key))
   }, [appLayout, persistLayout])
+
+  // 触屏拖拽的落点：注册到模块级（每张卡片都拿一份回调会互相顶掉）。
+  // 组 → onDropItem；「可用应用」/书签区 → 移出分组（removeItemFromGroup 全局摘除，groupId 传空即可）
+  useEffect(() => {
+    setTouchDropHandler((target, payload) => {
+      if (target.kind === 'group') {
+        handleDropItem(target.groupId, payload, target.index)
+        return
+      }
+      handleRemoveGroupItem('', `${payload.kind}:${payload.id}`)
+    })
+    return () => setTouchDropHandler(null)
+  }, [handleDropItem, handleRemoveGroupItem])
 
   /** 触屏/菜单路径的移动（与拖拽等价） */
   const handleMoveApp = useCallback((appId: string, toGroupId: string | null) => {

@@ -1,0 +1,232 @@
+// 触屏拖拽：HTML5 DnD 在手机上根本不触发，这里用 Pointer Events 实现等价交互。
+//
+// 手势约定（和桌面拖拽保持一致的结果，不抢页面滚动）：
+//   1. 手指按住卡片约 250ms，卡片「抬起」成一枚跟随手指的幽灵卡；
+//   2. 按住后若先滑动超过 8px，说明用户其实想滚页面，直接放弃这次拖拽；
+//   3. 松手时用 elementFromPoint 找放置区，命中就回调，未命中就当取消。
+//
+// 放置区用属性标记，不依赖 React 树：
+//   data-onenav-drop="group:<groupId>"  放进某个分组
+//   data-onenav-drop="loose"            放回「可用应用」/书签区（= 移出分组）
+// 组内条目额外带 data-onenav-drop-index，用于算插入位置。
+
+import type { PointerEvent as ReactPointerEvent } from 'react'
+import type { DragPayload } from './drag'
+
+export type TouchDropTarget =
+  | { kind: 'group'; groupId: string; index?: number }
+  | { kind: 'loose' }
+
+export type TouchDropHandler = (target: TouchDropTarget, payload: DragPayload) => void
+
+export const TOUCH_DROP_ATTR = 'data-onenav-drop'
+export const TOUCH_DROP_INDEX_ATTR = 'data-onenav-drop-index'
+
+const HOLD_MS = 250
+const CANCEL_PX = 8
+const EDGE_SCROLL_PX = 72
+const EDGE_SCROLL_STEP = 14
+const GROUP_PREFIX = 'group:'
+
+let dropHandler: TouchDropHandler | null = null
+let dragging = false
+let holdTimer: number | null = null
+
+/** MainPage 在这里注册落点处理：把「拖到哪」翻译成布局变更 */
+export function setTouchDropHandler(handler: TouchDropHandler | null): void {
+  dropHandler = handler
+}
+
+/** 供长按菜单等逻辑判断：现在是否正处在拖拽里，避免长按又弹出编辑框 */
+export function isTouchDragActive(): boolean {
+  return dragging
+}
+
+/**
+ * 在 pointerdown 时调用。鼠标指针直接返回（桌面继续走原生 HTML5 拖拽）。
+ */
+export function beginTouchDrag(
+  event: ReactPointerEvent<HTMLElement>,
+  payload: DragPayload,
+  dragEl: HTMLElement,
+): void {
+  if (event.pointerType === 'mouse') return
+  if (dragging || holdTimer !== null) return
+
+  const pointerId = event.pointerId
+  const startX = event.clientX
+  const startY = event.clientY
+
+  const clearHold = () => {
+    if (holdTimer !== null) {
+      window.clearTimeout(holdTimer)
+      holdTimer = null
+    }
+    window.removeEventListener('pointermove', onEarlyMove, true)
+    window.removeEventListener('pointerup', onEarlyUp, true)
+    window.removeEventListener('pointercancel', onEarlyUp, true)
+  }
+
+  function onEarlyMove(e: PointerEvent) {
+    if (e.pointerId !== pointerId) return
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > CANCEL_PX) clearHold()
+  }
+
+  function onEarlyUp(e: PointerEvent) {
+    if (e.pointerId === pointerId) clearHold()
+  }
+
+  holdTimer = window.setTimeout(() => {
+    holdTimer = null
+    window.removeEventListener('pointermove', onEarlyMove, true)
+    window.removeEventListener('pointerup', onEarlyUp, true)
+    window.removeEventListener('pointercancel', onEarlyUp, true)
+    startDrag(payload, dragEl, startX, startY, pointerId)
+  }, HOLD_MS)
+
+  window.addEventListener('pointermove', onEarlyMove, true)
+  window.addEventListener('pointerup', onEarlyUp, true)
+  window.addEventListener('pointercancel', onEarlyUp, true)
+}
+
+function startDrag(
+  payload: DragPayload,
+  dragEl: HTMLElement,
+  startX: number,
+  startY: number,
+  pointerId: number,
+): void {
+  const rect = dragEl.getBoundingClientRect()
+  const ghost = dragEl.cloneNode(true) as HTMLElement
+  ghost.classList.add('onenav-touch-ghost')
+  Object.assign(ghost.style, {
+    position: 'fixed',
+    left: `${rect.left}px`,
+    top: `${rect.top}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    margin: '0',
+    padding: '0',
+    zIndex: '2147483000',
+    pointerEvents: 'none',
+    opacity: '0.92',
+    transformOrigin: 'center center',
+    transition: 'none',
+  } as Partial<CSSStyleDeclaration>)
+  // 克隆体里的按钮/链接不该再响应任何事件
+  ghost.querySelectorAll<HTMLElement>('button, a').forEach((node) => {
+    node.style.pointerEvents = 'none'
+    node.setAttribute('tabindex', '-1')
+  })
+  document.body.appendChild(ghost)
+  document.body.classList.add('onenav-touch-dragging')
+  try {
+    navigator.vibrate?.(12)
+  } catch {
+    // 不支持的设备忽略
+  }
+
+  dragging = true
+  let zoneEl: HTMLElement | null = null
+
+  const setZone = (node: HTMLElement | null) => {
+    if (zoneEl && zoneEl !== node) zoneEl.removeAttribute('data-dragover')
+    zoneEl = node
+    if (zoneEl) zoneEl.setAttribute('data-dragover', 'true')
+  }
+
+  const moveGhost = (clientX: number, clientY: number) => {
+    ghost.style.transform = `translate3d(${clientX - startX}px, ${clientY - startY}px, 0) scale(1.06)`
+    const hit = hitTest(clientX, clientY)
+    setZone(hit.zone)
+    if (clientY < EDGE_SCROLL_PX) window.scrollBy(0, -EDGE_SCROLL_STEP)
+    else if (clientY > window.innerHeight - EDGE_SCROLL_PX) window.scrollBy(0, EDGE_SCROLL_STEP)
+  }
+
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove, true)
+    window.removeEventListener('pointerup', onUp, true)
+    window.removeEventListener('pointercancel', onCancel, true)
+    window.removeEventListener('contextmenu', onContextMenu, true)
+    document.removeEventListener('touchmove', onTouchMove, false)
+    setZone(null)
+    dragging = false
+    document.body.classList.remove('onenav-touch-dragging')
+    ghost.remove()
+  }
+
+  function onMove(e: PointerEvent) {
+    if (e.pointerId !== pointerId) return
+    moveGhost(e.clientX, e.clientY)
+  }
+
+  function onUp(e: PointerEvent) {
+    if (e.pointerId !== pointerId) return
+    const hit = hitTest(e.clientX, e.clientY)
+    cleanup()
+    blockNextClick()
+    if (hit.target && dropHandler) dropHandler(hit.target, payload)
+  }
+
+  function onCancel(e: PointerEvent) {
+    if (e.pointerId !== pointerId) return
+    cleanup()
+    blockNextClick()
+  }
+
+  // 触屏拖拽期间必须掐掉页面滚动和下拉刷新，否则幽灵卡和页面会一起动
+  function onTouchMove(e: TouchEvent) {
+    e.preventDefault()
+  }
+
+  function onContextMenu(e: Event) {
+    e.preventDefault()
+  }
+
+  window.addEventListener('pointermove', onMove, true)
+  window.addEventListener('pointerup', onUp, true)
+  window.addEventListener('pointercancel', onCancel, true)
+  document.addEventListener('touchmove', onTouchMove, { passive: false })
+  document.addEventListener('contextmenu', onContextMenu, true)
+}
+
+interface HitResult {
+  zone: HTMLElement | null
+  target: TouchDropTarget | null
+}
+
+function hitTest(clientX: number, clientY: number): HitResult {
+  const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
+  if (!el) return { zone: null, target: null }
+  const zone = el.closest(`[${TOUCH_DROP_ATTR}]`) as HTMLElement | null
+  if (!zone) return { zone: null, target: null }
+
+  const value = zone.getAttribute(TOUCH_DROP_ATTR) || ''
+  if (value === 'loose') return { zone, target: { kind: 'loose' } }
+  if (!value.startsWith(GROUP_PREFIX)) return { zone, target: null }
+
+  const groupId = value.slice(GROUP_PREFIX.length)
+  if (!groupId) return { zone, target: null }
+
+  let index: number | undefined
+  const itemEl = el.closest(`[${TOUCH_DROP_INDEX_ATTR}]`) as HTMLElement | null
+  if (itemEl && zone.contains(itemEl)) {
+    const raw = Number(itemEl.getAttribute(TOUCH_DROP_INDEX_ATTR))
+    if (Number.isFinite(raw)) {
+      // 落在卡片右半边就插到它后面
+      const r = itemEl.getBoundingClientRect()
+      index = clientX > r.left + r.width / 2 ? raw + 1 : raw
+    }
+  }
+  return { zone, target: { kind: 'group', groupId, index } }
+}
+
+/** 拖拽结束后浏览器还会补一个 click（可能直接跳转），拦掉它 */
+function blockNextClick(): void {
+  const block = (event: Event) => {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  document.addEventListener('click', block, true)
+  window.setTimeout(() => document.removeEventListener('click', block, true), 500)
+}

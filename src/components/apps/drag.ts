@@ -30,6 +30,12 @@ export function readDragPayload(event: React.DragEvent): DragPayload | null {
     return null
   }
   if (!raw) return null
+  return parseDragPayload(raw)
+}
+
+/** 从载荷 JSON 解析（触屏拖拽用，和 readDragPayload 共用同一套校验） */
+export function parseDragPayload(raw: string): DragPayload | null {
+  if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as Partial<DragPayload>
     if (parsed.kind !== 'app' && parsed.kind !== 'bookmark') return null

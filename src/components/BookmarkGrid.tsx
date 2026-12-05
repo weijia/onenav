@@ -63,6 +63,8 @@ export default function BookmarkGrid({
       ref={containerRef}
       className="mx-auto animate-slide-in w-full px-2"
       style={{ maxWidth: `${maxWidth}px` }}
+      // 触屏把组内条目拖到这里 = 移出分组（书签留在书签区，只是组里那份引用被摘掉）
+      data-onenav-drop="loose"
     >
       <div
         className="grid justify-items-center"
