@@ -45,7 +45,7 @@ export default function AppDragCard({
       onContextMenu={(event) => event.preventDefault()}
       onDragStart={(event) => writeDragPayload(event, { kind: 'app', id: app.id })}
       // 触屏：普通模式按住约 250ms 抬起卡片；整理模式按下即拖，少一次「按住不动」
-      onPointerDown={(event) => {
+      onTouchStart={(event) => {
         // 「⋯」按钮上的按住是点菜单，不是拖卡片
         if ((event.target as HTMLElement).closest('button')) return
         if (wrapRef.current) {

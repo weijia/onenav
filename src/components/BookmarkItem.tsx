@@ -126,7 +126,7 @@ export default function BookmarkItem({
       className="relative flex flex-col items-center gap-1.5 group w-full"
       draggable={!!dragPayload}
       // 触屏拖拽：有分组时按住卡片即可拖进分组（书签本身留在这里，组里只存引用）
-      onPointerDown={
+      onTouchStart={
         dragPayload
           ? (event) => {
               const payload = parseDragPayload(dragPayload)

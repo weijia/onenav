@@ -1,4 +1,9 @@
-// 触屏拖拽：HTML5 DnD 在手机上根本不触发，这里用 Pointer Events 实现等价交互。
+// 触屏拖拽：HTML5 DnD 在手机上根本不触发，这里用 Touch Events 实现等价交互。
+//
+// 为什么用 Touch Events 而不是 Pointer Events：不少安卓 App 内置 WebView、
+// 旧版系统浏览器的 PointerEvent 支持不完整（甚至没有），pointerdown 不触发时
+// 后面所有拦截与拖拽都不会发生——表现就是「按住不放弹出原生右键/链接菜单」。
+// Touch Events 是所有触屏环境都有的，所以起点、移动、结束全部走 touch。
 //
 // 手势约定（和桌面拖拽保持一致的结果，不抢页面滚动）：
 //   1. 手指按住卡片约 250ms，卡片「抬起」成一枚跟随手指的幽灵卡；
@@ -10,7 +15,7 @@
 //   data-onenav-drop="loose"            放回「可用应用」/书签区（= 移出分组）
 // 组内条目额外带 data-onenav-drop-index，用于算插入位置。
 
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import type { TouchEvent as ReactTouchEvent } from 'react'
 import type { DragPayload } from './drag'
 
 export type TouchDropTarget =
@@ -33,11 +38,42 @@ let dragging = false
 let holdTimer: number | null = null
 
 /**
+ * 兜底：任何「刚接触摸」之后出现的 contextmenu 一律拦掉。
+ *
+ * 只挂卡片上不够——真的按到的是卡片里的 `<a>`、图标 `<svg>` 或应用名文本，
+ * 事件冒泡链上任何一层被 WebView 特殊处理都可能再弹一次。这里按时间窗口判定：
+ * 900ms 内有过 touchstart，就认定这次 contextmenu 是触摸长按来的，直接 preventDefault；
+ * 鼠标右键不受影响。
+ */
+let lastTouchAt = 0
+
+function installGlobalTouchMenuGuard(): void {
+  if (typeof document === 'undefined') return
+  document.addEventListener(
+    'touchstart',
+    () => {
+      lastTouchAt = Date.now()
+    },
+    { capture: true, passive: true },
+  )
+  document.addEventListener(
+    'contextmenu',
+    (event) => {
+      if (Date.now() - lastTouchAt < 900) event.preventDefault()
+    },
+    true,
+  )
+}
+
+installGlobalTouchMenuGuard()
+
+/**
  * 按住期间就要屏蔽浏览器原生手势。
  *
  * 系统长按菜单（Android 的「打开链接/复制」、iOS 的 callout）在 300~500ms 就弹，
- * 比我们 250ms 的抬起判定更早或同时发生；只在 startDrag 之后才拦 contextmenu 已经晚了，
- * 用户看到的就是「按住不放 → 弹出一个右键菜单」。所以 pointerdown 时就挂上拦截。
+ * 比我们 250ms 的抬起判定更早或同时发生；等拖拽真正开始才拦已经晚了，
+ * 用户看到的就是「按住不放 → 弹出一个右键菜单」。所以在 touchstart 时就挂上拦截，
+ * 并且一直守到这次触摸结束（手指抖动一下不会提前撤掉）。
  */
 function blockNativeGesture(event: Event): void {
   event.preventDefault()
@@ -61,7 +97,7 @@ function removePressGuards(): void {
  * 有的手机浏览器/内置 WebView 不看我们 `contextmenu.preventDefault()` 的结果，
  * 而是由原生 `onLongClick` 对命中的链接弹「打开链接 / 复制链接」菜单；
  * 那一瞬间 href 不存在，原生就没有链接菜单可给。松手或取消时原样恢复，
- * 所以普通点击（pointerup 之后才 dispatch click）仍然能正常跳转。
+ * 所以普通点击（手指抬起之后浏览器才补 click）仍然能正常跳转。
  */
 function stashAnchorHrefs(root: HTMLElement): void {
   root.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
@@ -89,54 +125,63 @@ export function isTouchDragActive(): boolean {
 }
 
 /**
- * 在 pointerdown 时调用。鼠标指针直接返回（桌面继续走原生 HTML5 拖拽）。
+ * 在 touchstart 时调用（每张可拖卡片挂一次）。鼠标不会触发 touch，桌面仍走原生 HTML5 拖拽。
  */
 export function beginTouchDrag(
-  event: ReactPointerEvent<HTMLElement>,
+  event: ReactTouchEvent<HTMLElement>,
   payload: DragPayload,
   dragEl: HTMLElement,
   options?: { holdMs?: number },
 ): void {
-  if (event.pointerType === 'mouse') return
+  if (event.touches.length !== 1) return
   if (dragging || holdTimer !== null) return
 
-  const pointerId = event.pointerId
-  const startX = event.clientX
-  const startY = event.clientY
+  const touch = event.touches[0]
+  const startX = touch.clientX
+  const startY = touch.clientY
   const holdMs = options?.holdMs ?? HOLD_MS
 
   installPressGuards()
   stashAnchorHrefs(dragEl)
 
+  let started = false
+
+  const removeEarlyMove = () => document.removeEventListener('touchmove', onEarlyMove, true)
+  const removeEarlyEnd = () => {
+    document.removeEventListener('touchend', onEarlyEnd, true)
+    document.removeEventListener('touchcancel', onEarlyEnd, true)
+  }
+
   // 整理模式：按下即拖。少一次「按住不动」，就不给系统长按菜单任何机会
   if (holdMs <= 0) {
-    startDrag(payload, dragEl, startX, startY, pointerId)
+    started = true
+    startDrag(payload, dragEl, startX, startY)
     return
   }
 
   // 手指按下时总会有一点点抖动：滑动判定只用来取消「长按抬起」，
   // 拦截不能跟着撤——否则用户手指稍微动 9px，系统菜单就在第 400ms 弹出来了。
-  // 拦截要一直守到这次触摸结束（pointerup / pointercancel）。
-  const clearHold = () => {
+  function onEarlyMove(e: TouchEvent) {
+    const t = e.touches[0]
+    if (!t) return
+    if (Math.hypot(t.clientX - startX, t.clientY - startY) > CANCEL_PX) {
+      if (holdTimer !== null) {
+        window.clearTimeout(holdTimer)
+        holdTimer = null
+      }
+      removeEarlyMove()
+    }
+  }
+
+  // 没进入拖拽（只是点了 / 滚了）：抬手时才撤拦截、恢复链接
+  function onEarlyEnd() {
+    removeEarlyMove()
+    removeEarlyEnd()
     if (holdTimer !== null) {
       window.clearTimeout(holdTimer)
       holdTimer = null
     }
-    window.removeEventListener('pointermove', onEarlyMove, true)
-  }
-
-  function onEarlyMove(e: PointerEvent) {
-    if (e.pointerId !== pointerId) return
-    if (Math.hypot(e.clientX - startX, e.clientY - startY) > CANCEL_PX) clearHold()
-  }
-
-  function onEarlyUp(e: PointerEvent) {
-    if (e.pointerId !== pointerId) return
-    clearHold()
-    window.removeEventListener('pointerup', onEarlyUp, true)
-    window.removeEventListener('pointercancel', onEarlyUp, true)
-    // 没有进入拖拽（只是点了/滚了）：抬手时才把原生手势拦截撤掉，链接也恢复
-    if (!dragging) {
+    if (!started && !dragging) {
       restoreAnchorHrefs(dragEl)
       removePressGuards()
     }
@@ -144,24 +189,18 @@ export function beginTouchDrag(
 
   holdTimer = window.setTimeout(() => {
     holdTimer = null
-    window.removeEventListener('pointermove', onEarlyMove, true)
-    window.removeEventListener('pointerup', onEarlyUp, true)
-    window.removeEventListener('pointercancel', onEarlyUp, true)
-    startDrag(payload, dragEl, startX, startY, pointerId)
+    started = true
+    removeEarlyMove()
+    removeEarlyEnd()
+    startDrag(payload, dragEl, startX, startY)
   }, holdMs)
 
-  window.addEventListener('pointermove', onEarlyMove, true)
-  window.addEventListener('pointerup', onEarlyUp, true)
-  window.addEventListener('pointercancel', onEarlyUp, true)
+  document.addEventListener('touchmove', onEarlyMove, true)
+  document.addEventListener('touchend', onEarlyEnd, true)
+  document.addEventListener('touchcancel', onEarlyEnd, true)
 }
 
-function startDrag(
-  payload: DragPayload,
-  dragEl: HTMLElement,
-  startX: number,
-  startY: number,
-  pointerId: number,
-): void {
+function startDrag(payload: DragPayload, dragEl: HTMLElement, startX: number, startY: number): void {
   const rect = dragEl.getBoundingClientRect()
   const ghost = dragEl.cloneNode(true) as HTMLElement
   ghost.classList.add('onenav-touch-ghost')
@@ -184,6 +223,8 @@ function startDrag(
     node.style.pointerEvents = 'none'
     node.setAttribute('tabindex', '-1')
   })
+  // 幽灵卡里的链接同样不能带 href，否则部分 WebView 会对它弹长按菜单
+  ghost.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((node) => node.removeAttribute('href'))
   document.body.appendChild(ghost)
   document.body.classList.add('onenav-touch-dragging')
   try {
@@ -196,6 +237,8 @@ function startDrag(
   let zoneEl: HTMLElement | null = null
   // 没真正移动过就松手 = 只是想点一下（或整理模式下误按），不当作一次「拖动落位」
   let moved = false
+  let lastX = startX
+  let lastY = startY
 
   const setZone = (node: HTMLElement | null) => {
     if (zoneEl && zoneEl !== node) zoneEl.removeAttribute('data-dragover')
@@ -204,6 +247,8 @@ function startDrag(
   }
 
   const moveGhost = (clientX: number, clientY: number) => {
+    lastX = clientX
+    lastY = clientY
     ghost.style.transform = `translate3d(${clientX - startX}px, ${clientY - startY}px, 0) scale(1.06)`
     const hit = hitTest(clientX, clientY)
     setZone(hit.zone)
@@ -212,10 +257,9 @@ function startDrag(
   }
 
   const cleanup = () => {
-    window.removeEventListener('pointermove', onMove, true)
-    window.removeEventListener('pointerup', onUp, true)
-    window.removeEventListener('pointercancel', onCancel, true)
-    document.removeEventListener('touchmove', onTouchMove, false)
+    document.removeEventListener('touchmove', onMove, false)
+    document.removeEventListener('touchend', onEnd, true)
+    document.removeEventListener('touchcancel', onCancel, true)
     restoreAnchorHrefs(dragEl)
     removePressGuards()
     setZone(null)
@@ -224,35 +268,31 @@ function startDrag(
     ghost.remove()
   }
 
-  function onMove(e: PointerEvent) {
-    if (e.pointerId !== pointerId) return
+  function onMove(e: TouchEvent) {
+    // 拖拽期间必须掐掉页面滚动和下拉刷新，否则幽灵卡和页面会一起动
+    if (e.cancelable) e.preventDefault()
+    const t = e.touches[0]
+    if (!t) return
     moved = true
-    moveGhost(e.clientX, e.clientY)
+    moveGhost(t.clientX, t.clientY)
   }
 
-  function onUp(e: PointerEvent) {
-    if (e.pointerId !== pointerId) return
-    const hit = moved ? hitTest(e.clientX, e.clientY) : { zone: null, target: null }
+  function onEnd(e: TouchEvent) {
+    const t = e.changedTouches[0]
+    const hit = moved ? hitTest(t ? t.clientX : lastX, t ? t.clientY : lastY) : { zone: null, target: null }
     cleanup()
     blockNextClick()
     if (hit.target && dropHandler) dropHandler(hit.target, payload)
   }
 
-  function onCancel(e: PointerEvent) {
-    if (e.pointerId !== pointerId) return
+  function onCancel() {
     cleanup()
     blockNextClick()
   }
 
-  // 触屏拖拽期间必须掐掉页面滚动和下拉刷新，否则幽灵卡和页面会一起动
-  function onTouchMove(e: TouchEvent) {
-    e.preventDefault()
-  }
-
-  window.addEventListener('pointermove', onMove, true)
-  window.addEventListener('pointerup', onUp, true)
-  window.addEventListener('pointercancel', onCancel, true)
-  document.addEventListener('touchmove', onTouchMove, { passive: false })
+  document.addEventListener('touchmove', onMove, { passive: false })
+  document.addEventListener('touchend', onEnd, true)
+  document.addEventListener('touchcancel', onCancel, true)
 }
 
 interface HitResult {

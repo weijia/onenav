@@ -195,7 +195,7 @@ export default function AppGroupSection({
                       draggable
                       data-onenav-drop-index={entryIndex}
                       // 组内的书签引用也能用触屏拖走：换组或拖回书签区即移出
-                      onPointerDown={
+                      onTouchStart={
                         entry.kind === 'bookmark'
                           ? (event) =>
                               beginTouchDrag(
