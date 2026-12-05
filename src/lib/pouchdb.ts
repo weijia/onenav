@@ -1,4 +1,4 @@
-import type { BookmarkEntry, DisplayConfig, BackgroundConfig, WidgetsConfig } from '@/types'
+import type { AppLayout, BookmarkEntry, DisplayConfig, BackgroundConfig, WidgetsConfig } from '@/types'
 import { getEntryUpdatedAt } from '@/lib/bookmark-conflicts'
 import { isRemoteStorageConfigured, scheduleAutoSync } from '@/lib/remotestorage-sync'
 
@@ -527,6 +527,7 @@ export interface AppConfigDoc {
   autoRefreshInterval?: number
   pinnedBookmarks: string[]
   apps?: Record<string, { hidden: boolean }>
+  layout?: AppLayout
   updatedAt: number
 }
 
@@ -548,6 +549,9 @@ export async function saveAppConfigToPouch(config: Omit<AppConfigDoc, '_id' | 't
       bookmarkPath: config.bookmarkPath,
       autoRefreshInterval: config.autoRefreshInterval,
       pinnedBookmarks: config.pinnedBookmarks,
+      // apps 与 layout 都必须随文档写入，否则同步到远端后布局/可见性会丢失
+      apps: config.apps,
+      layout: config.layout,
       updatedAt: Date.now(),
     }
     

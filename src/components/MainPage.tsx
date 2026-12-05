@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import type { AppConfig, DisplayBookmark, WebDAVConfig, BookmarksStore, BookmarkEntry, AppVisibility } from '@/types'
+import type { AppConfig, DisplayBookmark, WebDAVConfig, BookmarksStore, BookmarkEntry, AppVisibility, AppLayout } from '@/types'
 import { loadWebDAVConfig, fetchAppConfig, fetchBookmarks, getDefaultAppConfig, saveAppConfig, saveAppConfigToWebDAV, loadAppConfigFromPouchDB, loadBookmarksFromPouchDB, ensureInitialData, isSyncConfigured } from '@/lib/config'
 import { loadFavoritesBookmarks, archiveFavorites, mergeFavoritesIntoStore, mergeFavoritesData, shouldAutoArchive, type FavoritesLoadProgress } from '@/lib/favorites'
 import { loadFavoritesBookmarksFromRS, archiveFavoritesOnRS } from '@/lib/favorites-remotestorage'
@@ -16,10 +16,25 @@ import BookmarkGrid from '@/components/BookmarkGrid'
 import BookmarkEditDialog from '@/components/BookmarkEditDialog'
 import SettingsDialog from '@/components/SettingsDialog'
 import SetupWizard from '@/components/SetupWizard'
-import AppCard from '@/components/apps/AppCard'
+import AppDragCard from '@/components/apps/AppDragCard'
 import ExternalLinkCard from '@/components/apps/ExternalLinkCard'
 import UpdateCheckButton from '@/components/UpdateCheckButton'
 import { APP_MANIFEST, isAppVisible } from '@/components/apps/manifest'
+import AppGroupSection from '@/components/apps/AppGroupSection'
+import AppLooseSection from '@/components/apps/AppLooseSection'
+import { type DragPayload } from '@/components/apps/drag'
+import {
+  addGroup,
+  addItemToGroup,
+  createEmptyAppLayout,
+  moveGroup,
+  removeGroup,
+  removeItemFromGroup,
+  renameGroup,
+  reorderItemInGroup,
+  resolveSections,
+  toggleGroupCollapsed,
+} from '@/lib/app-layout'
 import { RefreshCw, Loader2, LayoutGrid, Search, Menu, X, CloudOff, AlertTriangle, Plus } from 'lucide-react'
 import { versionDisplay, buildTimeDisplay } from '@/lib/version'
 
@@ -569,6 +584,96 @@ export default function MainPage() {
     [appConfig.apps]
   )
 
+  // ==================== 应用区分组布局 ====================
+  // 布局为空时（老用户 / 首次升级）表现与旧版一致：所有应用平铺在「应用」区。
+  const appLayout = useMemo(() => appConfig.layout ?? createEmptyAppLayout(), [appConfig.layout])
+  // 整理模式：触屏没有 HTML5 拖拽，用它给每张卡片挂「⋯ 移动到分组」菜单
+  const [layoutManageMode, setLayoutManageMode] = useState(false)
+
+  const appsById = useMemo(() => new Map(APP_MANIFEST.map((app) => [app.id, app])), [])
+
+  const bookmarksByUrl = useMemo(() => {
+    const map = new Map<string, DisplayBookmark>()
+    for (const bookmark of allBookmarks) map.set(bookmark.url, bookmark)
+    return map
+  }, [allBookmarks])
+
+  const sections = useMemo(
+    () => resolveSections(appLayout, visibleApps.map((app) => app.id)),
+    [appLayout, visibleApps]
+  )
+
+  /** 布局变更统一走这里：先落本地/PouchDB，再推 WebDAV 与 RemoteStorage */
+  const persistLayout = useCallback((next: AppLayout) => {
+    const config: AppConfig = { ...appConfig, layout: next }
+    setAppConfig(config)
+    saveToAllSources(config)
+  }, [appConfig, saveToAllSources])
+
+  const handleCreateGroup = useCallback(() => {
+    persistLayout(addGroup(appLayout, '新分组'))
+  }, [appLayout, persistLayout])
+
+  const handleRenameGroup = useCallback((groupId: string, name: string) => {
+    persistLayout(renameGroup(appLayout, groupId, name))
+  }, [appLayout, persistLayout])
+
+  const handleRemoveGroup = useCallback((groupId: string) => {
+    persistLayout(removeGroup(appLayout, groupId))
+  }, [appLayout, persistLayout])
+
+  const handleToggleGroup = useCallback((groupId: string) => {
+    persistLayout(toggleGroupCollapsed(appLayout, groupId))
+  }, [appLayout, persistLayout])
+
+  const handleMoveGroupBy = useCallback((groupId: string, delta: number) => {
+    const index = appLayout.groups.findIndex((group) => group.id === groupId)
+    if (index < 0) return
+    persistLayout(moveGroup(appLayout, groupId, index + delta))
+  }, [appLayout, persistLayout])
+
+  /** 拖拽落点：应用或书签引用进组，顺便处理组内重排 */
+  const handleDropItem = useCallback((groupId: string, payload: DragPayload, index?: number) => {
+    const key = payload.kind === 'app' ? `app:${payload.id}` : `bookmark:${payload.id}`
+    const currentGroup = appLayout.groups.find((group) =>
+      group.items.some((item) => `${item.kind}:${item.id}` === key)
+    )
+    const currentIndex = currentGroup?.items.findIndex((item) => `${item.kind}:${item.id}` === key) ?? -1
+
+    if (currentGroup?.id === groupId && index !== undefined) {
+      // 同组内拖动：位置在自身之前不用补偿，之后要减去自身腾出的那一格
+      const adjusted = currentIndex >= 0 && index > currentIndex ? index - 1 : index
+      persistLayout(reorderItemInGroup(appLayout, groupId, key, adjusted))
+      return
+    }
+
+    const base = {
+      kind: payload.kind,
+      id: payload.id,
+      url: payload.kind === 'bookmark' ? payload.url ?? payload.id : undefined,
+      title: payload.title,
+    }
+    // addItemToGroup 内部会先从其他组摘掉，天然满足「一个条目只在一个组」
+    persistLayout(addItemToGroup(appLayout, groupId, base, index))
+  }, [appLayout, persistLayout])
+
+  const handleRemoveGroupItem = useCallback((groupId: string, key: string) => {
+    persistLayout(removeItemFromGroup(appLayout, groupId, key))
+  }, [appLayout, persistLayout])
+
+  /** 触屏/菜单路径的移动（与拖拽等价） */
+  const handleMoveApp = useCallback((appId: string, toGroupId: string | null) => {
+    if (toGroupId === null) {
+      persistLayout(removeItemFromGroup(appLayout, '', `app:${appId}`))
+      return
+    }
+    persistLayout(addItemToGroup(appLayout, toGroupId, { kind: 'app', id: appId }))
+  }, [appLayout, persistLayout])
+
+  const dragPayloadForBookmark = useCallback((bookmark: DisplayBookmark) =>
+    JSON.stringify({ kind: 'bookmark', id: bookmark.url, url: bookmark.url, title: bookmark.title }),
+  [])
+
   const currentTagLabel = useMemo(() => {
     if (activeTag === 'onenav') return '常用书签'
     if (activeTag === '._all_' || activeTag === null) return '全部书签'
@@ -722,33 +827,83 @@ export default function MainPage() {
             </div>
           )}
           <div className="w-full overflow-visible" style={{ maxWidth: `${appConfig.display.maxWidth}px` }}>
-            {/* 应用入口：默认显示在书签区顶部，可于设置中隐藏；点击跳转到该应用的独立页面。
-                来自 Gitee 公共收藏的外链（ favorites.json ）也渲染在此，作为可一键打开的「应用」。 */}
+            {/* 应用区：可于设置中隐藏。
+                没有分组时保持旧的平铺样式（升级零感知）；建过分组后拆成
+                「我的应用」（用户自定义分组）与「可用应用」（未入组的应用池）两段。 */}
             {(visibleApps.length > 0 || giteeApps.length > 0) && !searchQuery.trim() && (
-              <div className="mb-7">
-                <p className="text-xs uppercase tracking-[0.18em] text-white/35 mb-3 px-2">应用</p>
-                <div className="flex flex-wrap gap-4 justify-center">
-                  {visibleApps.map((a) => (
-                    <AppCard
-                      key={a.id}
-                      app={a}
-                      iconSize={appConfig.display.iconSize}
-                      borderRadius={appConfig.display.iconBorderRadius}
-                      nameSize={appConfig.display.nameSize}
-                    />
-                  ))}
-                  {giteeApps.map((link) => (
-                    <ExternalLinkCard
-                      key={link.url}
-                      url={link.url}
-                      title={link.title}
-                      iconSize={appConfig.display.iconSize}
-                      borderRadius={appConfig.display.iconBorderRadius}
-                      nameSize={appConfig.display.nameSize}
-                    />
-                  ))}
+              sections.groups.length > 0 ? (
+                <>
+                  <AppGroupSection
+                    groups={sections.groups}
+                    appsById={appsById}
+                    bookmarksByUrl={bookmarksByUrl}
+                    iconSize={appConfig.display.iconSize}
+                    borderRadius={appConfig.display.iconBorderRadius}
+                    nameSize={appConfig.display.nameSize}
+                    manage={layoutManageMode}
+                    onToggleManage={() => setLayoutManageMode((on) => !on)}
+                    onCreateGroup={handleCreateGroup}
+                    onRenameGroup={handleRenameGroup}
+                    onRemoveGroup={handleRemoveGroup}
+                    onToggleGroup={handleToggleGroup}
+                    onMoveGroup={handleMoveGroupBy}
+                    onDropItem={handleDropItem}
+                    onRemoveItem={handleRemoveGroupItem}
+                    onMoveApp={handleMoveApp}
+                  />
+                  <AppLooseSection
+                    title="可用应用"
+                    appIds={sections.looseAppIds}
+                    appsById={appsById}
+                    groups={sections.groups.map((group) => ({ id: group.id, name: group.name }))}
+                    manage={layoutManageMode}
+                    iconSize={appConfig.display.iconSize}
+                    borderRadius={appConfig.display.iconBorderRadius}
+                    nameSize={appConfig.display.nameSize}
+                    externalLinks={giteeApps}
+                    onMoveApp={handleMoveApp}
+                  />
+                </>
+              ) : (
+                <div className="mb-7">
+                  <div className="mb-3 flex items-center justify-between px-2">
+                    <p className="text-xs uppercase tracking-[0.18em] text-white/35">应用</p>
+                    <button
+                      type="button"
+                      onClick={handleCreateGroup}
+                      className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-white/70 hover:bg-white/10 hover:text-white transition-colors"
+                      title="新建分组后，应用区会拆成「我的应用」与「可用应用」两段"
+                    >
+                      <Plus className="w-3 h-3" /> 新建分组
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-4">
+                    {visibleApps.map((a) => (
+                      <AppDragCard
+                        key={a.id}
+                        app={a}
+                        groupId={null}
+                        groups={[]}
+                        manage={false}
+                        iconSize={appConfig.display.iconSize}
+                        borderRadius={appConfig.display.iconBorderRadius}
+                        nameSize={appConfig.display.nameSize}
+                        onMoveTo={() => {}}
+                      />
+                    ))}
+                    {giteeApps.map((link) => (
+                      <ExternalLinkCard
+                        key={link.url}
+                        url={link.url}
+                        title={link.title}
+                        iconSize={appConfig.display.iconSize}
+                        borderRadius={appConfig.display.iconBorderRadius}
+                        nameSize={appConfig.display.nameSize}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )
             )}
             {/* 本地模式同步提示：只针对还没配过 WebDAV / RemoteStorage 的用户 */}
             {!syncConfigured && !syncHintDismissed && (
@@ -784,7 +939,7 @@ export default function MainPage() {
                 {filteredBookmarks.length} 个书签
               </span>
             </div>
-            <BookmarkGrid bookmarks={filteredBookmarks} iconSize={appConfig.display.iconSize} borderRadius={appConfig.display.iconBorderRadius} spacing={appConfig.display.iconSpacing} showName={appConfig.display.showName} nameSize={appConfig.display.nameSize} maxWidth={appConfig.display.maxWidth} openInNewTab={appConfig.display.openInNewTab} onItemClick={(bookmark) => recordClick(bookmark, webdavConfig || undefined)} onTogglePin={handleTogglePin} onEditBookmark={(bookmark) => { setEditingBookmark(bookmark); setBookmarkDialogOpen(true) }} />
+            <BookmarkGrid bookmarks={filteredBookmarks} iconSize={appConfig.display.iconSize} borderRadius={appConfig.display.iconBorderRadius} spacing={appConfig.display.iconSpacing} showName={appConfig.display.showName} nameSize={appConfig.display.nameSize} maxWidth={appConfig.display.maxWidth} openInNewTab={appConfig.display.openInNewTab} onItemClick={(bookmark) => recordClick(bookmark, webdavConfig || undefined)} onTogglePin={handleTogglePin} onEditBookmark={(bookmark) => { setEditingBookmark(bookmark); setBookmarkDialogOpen(true) }} dragPayloadFor={sections.groups.length > 0 ? dragPayloadForBookmark : undefined} />
             {/* 空状态：刚初始化完还没导入任何数据时给出明确引导，而不是留一片空白 */}
             {allBookmarks.length === 0 && !searchQuery.trim() && (
               <div className="mt-4 rounded-xl border border-white/10 bg-white/5 px-6 py-10 text-center">

@@ -1,0 +1,80 @@
+import { useState } from 'react'
+import { Globe, X } from 'lucide-react'
+import type { AppLayoutItem, DisplayBookmark } from '@/types'
+
+interface BookmarkRefCardProps {
+  item: AppLayoutItem
+  /** 引用的书签当前是否还存在；不存在时卡片置灰并可一键清理 */
+  bookmark?: DisplayBookmark
+  iconSize: number
+  borderRadius: number
+  nameSize: number
+}
+
+/**
+ * 分组里的一张「书签卡片」。
+ *
+ * 这是**引用**，不是副本：卡片只记 url，标题与图标都从当前书签数据里取，
+ * 书签改名或换图标后这里自动跟随；书签被删了也不会崩，只是显示为失效并提示清理。
+ */
+export default function BookmarkRefCard({ item, bookmark, iconSize, borderRadius, nameSize }: BookmarkRefCardProps) {
+  const [imgError, setImgError] = useState(false)
+  const title = bookmark?.title || item.title || item.url || item.id
+  const url = bookmark?.url || item.url || item.id
+  const favicon = bookmark?.favicon
+  const firstLetter = title.charAt(0).toUpperCase()
+  const missing = !bookmark
+
+  return (
+    <a
+      href={missing ? undefined : url}
+      target="_blank"
+      rel="noreferrer"
+      className={`flex flex-col items-center gap-1.5 cursor-pointer bg-transparent border-0 p-0 select-none group no-underline ${
+        missing ? 'opacity-50' : ''
+      }`}
+      style={{ width: `${iconSize + 24}px`, touchAction: 'manipulation' } as React.CSSProperties}
+      title={missing ? `书签已不存在：${url}（可移除这张卡片）` : `${title}\n${url}`}
+    >
+      <div
+        className={`relative overflow-hidden transition-transform duration-200 flex items-center justify-center ${
+          missing ? '' : 'group-hover:scale-105'
+        }`}
+        style={{
+          width: `${iconSize}px`,
+          height: `${iconSize}px`,
+          borderRadius: `${borderRadius}px`,
+          backgroundColor: favicon && !imgError ? 'transparent' : bookmark?.color || '#334155',
+        }}
+      >
+        {favicon && !imgError ? (
+          <img src={favicon} alt="" className="object-contain w-full h-full" onError={() => setImgError(true)} loading="lazy" />
+        ) : (
+          <div className="flex flex-col items-center justify-center gap-0.5">
+            <Globe className="text-white/80" style={{ width: `${iconSize * 0.45}px`, height: `${iconSize * 0.45}px` }} />
+            <span className="font-semibold text-white/90 leading-none" style={{ fontSize: `${iconSize * 0.28}px` }}>
+              {firstLetter}
+            </span>
+          </div>
+        )}
+        {missing && (
+          <span className="absolute inset-0 flex items-center justify-center bg-black/40">
+            <X className="text-white/70" style={{ width: `${iconSize * 0.35}px`, height: `${iconSize * 0.35}px` }} />
+          </span>
+        )}
+      </div>
+      <span
+        className="text-white/80 text-center leading-tight overflow-hidden transition-colors group-hover:text-white"
+        style={{
+          fontSize: `${nameSize}px`,
+          maxWidth: `${iconSize + 8}px`,
+          display: '-webkit-box',
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: 'vertical',
+        }}
+      >
+        {title}
+      </span>
+    </a>
+  )
+}

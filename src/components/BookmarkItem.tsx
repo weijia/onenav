@@ -12,6 +12,8 @@ interface BookmarkItemProps {
   onClick?: (bookmark: DisplayBookmark) => void
   onTogglePin?: (url: string) => void
   onEdit?: (bookmark: DisplayBookmark) => void
+  /** 有分组时传入：让书签可以被拖进上方分组（值为拖拽载荷 JSON） */
+  dragPayload?: string
 }
 
 export default function BookmarkItem({
@@ -24,6 +26,7 @@ export default function BookmarkItem({
   onClick,
   onTogglePin,
   onEdit,
+  dragPayload,
 }: BookmarkItemProps) {
   const [imgError, setImgError] = useState(false)
   const [imgLoaded, setImgLoaded] = useState(false)
@@ -113,7 +116,20 @@ export default function BookmarkItem({
   }
 
   return (
-    <div className="relative flex flex-col items-center gap-1.5 group w-full">
+    <div
+      className="relative flex flex-col items-center gap-1.5 group w-full"
+      draggable={!!dragPayload}
+      onDragStart={
+        dragPayload
+          ? (event) => {
+              // 书签拖进应用分组时，分组只保存一份引用（url），书签本身不动
+              event.dataTransfer.setData('application/x-onenav-item', dragPayload)
+              event.dataTransfer.setData('text/plain', dragPayload)
+              event.dataTransfer.effectAllowed = 'copyMove'
+            }
+          : undefined
+      }
+    >
       {/* Pin button */}
       <button
         onClick={handlePinClick}

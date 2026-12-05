@@ -51,11 +51,44 @@ export interface AppConfig {
   pinnedBookmarks?: string[] // 固定的书签 URL 列表
   autoRefreshInterval?: number // 自动刷新间隔（分钟），0 表示禁用，默认 60
   apps?: Record<string, AppVisibility> // 内置小应用（如记账）的显示/隐藏配置，跨设备同步
+  layout?: AppLayout // 应用区分组布局（「我的应用」分组 + 「可用应用」排序），跨设备同步
 }
 
 /** 单个内置应用的可见性配置 */
 export interface AppVisibility {
   hidden: boolean
+}
+
+/**
+ * 应用区布局里的一个条目。
+ * - kind=app：id 为 APP_MANIFEST 的应用 id
+ * - kind=bookmark：id 为书签 url，url 冗余存一份，title 仅作显示兜底
+ */
+export interface AppLayoutItem {
+  kind: 'app' | 'bookmark'
+  id: string
+  url?: string
+  title?: string
+  order: number
+}
+
+/** 一层分组，不支持嵌套 */
+export interface AppLayoutGroup {
+  id: string
+  name: string
+  order: number
+  items: AppLayoutItem[]
+  collapsed?: boolean
+}
+
+/**
+ * 应用区分组布局。
+ * looseOrder 是「可用应用」区的顺序偏好（包含已入组的 id，出组时天然复原位置）。
+ */
+export interface AppLayout {
+  version: number
+  groups: AppLayoutGroup[]
+  looseOrder: string[]
 }
 
 // utags bookmark types (simplified)

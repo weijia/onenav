@@ -107,7 +107,28 @@ export function isAppVisible(meta: AppMeta, apps?: Record<string, { hidden: bool
   }
   ```
 
-## 7. 应用自身数据同步（数据同步组）
+## 6.1 应用区分组布局（「我的应用」+「可用应用」）
+
+> 2026-12 新增。需求：应用列表可变成层级结构，用户自建分组；上半部分是用户自己排列的「我的应用」，
+> 下半部分是还没入组的「可用应用」，并支持把更下面的**书签**拖进分组。
+
+- 数据落点：`AppConfig.layout?: AppLayout`，与其余配置同一份文档、同一套同步（`saveToAllSources` 四端）。
+- 结构（只支持**一层**分组，不嵌套）：
+  ```ts
+  interface AppLayoutItem { kind: 'app' | 'bookmark'; id: string; url?: string; title?: string; order: number }
+  interface AppLayoutGroup { id: string; name: string; order: number; items: AppLayoutItem[]; collapsed?: boolean }
+  interface AppLayout { version: number; groups: AppLayoutGroup[]; looseOrder: string[] }
+  ```
+- **书签是引用，不是副本**：`kind:'bookmark'` 只存 `url`（并把它当 `id`），标题/图标渲染时从当前书签数据取。书签改名换图标自动跟随，书签被删则卡片置灰并可在整理模式下移除。
+- `looseOrder` 是「可用应用」区的顺序偏好，**包含已入组的 id**：应用出组时天然回到原位。
+- 单置位不变量：一个应用同一时刻只在 `groups` 里的**一个**组；进组后不再出现在「可用应用」。
+- 纯函数层在 `src/lib/app-layout.ts`：`normalizeAppLayout`（脏数据/迁移，永不抛错）、`addGroup/renameGroup/removeGroup/moveGroup`、`addItemToGroup/removeItemFromGroup/reorderItemInGroup/moveItemBetweenGroups`、`resolveSections`、`pruneLayout`、`mergeAppLayouts`。UI 组件只做连接，避免 `MainPage.tsx` 继续膨胀。
+- 交互：桌面端用 HTML5 拖拽（`application/x-onenav-item` 载荷）；触屏没有 DnD，用「整理」模式给每张卡片挂「⋯ 移动到分组」菜单作为等价路径。两者最终调用同一组布局函数。
+- **兼容**：`layout` 缺失或为空 → 全部应用落在「可用应用」，页面保持旧的平铺「应用」区，老用户升级零感知；只有用户建了分组才切成两段式。
+- **同步语义**：布局与其他配置字段一样是 last-write-wins（不并集合并）——若对 layout 取并集，删除分组就会在多端之间「复活」。想避免覆盖冲突，就在改动后立即 `saveToAllSources`。
+- 测试：`src/lib/app-layout.test.ts`（20 例）覆盖迁移、单置位、出组/删组、书签去重、组内排序、隐藏应用过滤、`pruneLayout`、多端合并幂等。
+
+
 
 > 2026-11 修订：应用数据一律走 zen-fs-config 的**数据同步组**（data-sync，appId=`<应用 id>`），
 > **不写入主库 `onenav`**（主库是书签/配置的「配置同步」链路）。早期 `useAppData`（PouchDB `app:<id>`

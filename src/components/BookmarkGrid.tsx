@@ -14,6 +14,8 @@ interface BookmarkGridProps {
   onItemClick?: (bookmark: DisplayBookmark) => void
   onTogglePin?: (url: string) => void
   onEditBookmark?: (bookmark: DisplayBookmark) => void
+  /** 有分组时提供：返回每张书签卡片可拖拽时的载荷 JSON */
+  dragPayloadFor?: (bookmark: DisplayBookmark) => string
 }
 
 export default function BookmarkGrid({
@@ -28,6 +30,7 @@ export default function BookmarkGrid({
   onItemClick,
   onTogglePin,
   onEditBookmark,
+  dragPayloadFor,
 }: BookmarkGridProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [columns, setColumns] = useState(6)
@@ -80,6 +83,7 @@ export default function BookmarkGrid({
             onClick={onItemClick}
             onTogglePin={onTogglePin}
             onEdit={onEditBookmark}
+            dragPayload={dragPayloadFor?.(bookmark)}
           />
         ))}
       </div>

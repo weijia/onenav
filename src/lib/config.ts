@@ -1,4 +1,5 @@
 import type { WebDAVConfig, AppConfig, BookmarksStore, BookmarkEntry } from '@/types'
+import { normalizeAppLayout, createEmptyAppLayout } from '@/lib/app-layout'
 import { getFileContents, putFileContents, createDirectory } from '@/lib/webdav'
 import {
   saveWebDAVConfigToPouch,
@@ -40,7 +41,9 @@ export function loadAppConfig(): AppConfig | null {
   try {
     const raw = localStorage.getItem(APP_CONFIG_KEY)
     if (!raw) return null
-    return JSON.parse(raw) as AppConfig
+    const parsed = JSON.parse(raw) as AppConfig
+    // 布局可能是旧版本写下的，或本机从未初始化过；这里统一修成合法结构
+    return { ...parsed, layout: normalizeAppLayout(parsed.layout) }
   } catch {
     return null
   }
@@ -59,6 +62,7 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
     autoRefreshInterval: config.autoRefreshInterval,
     pinnedBookmarks: pinned,
     apps: config.apps,
+    layout: config.layout,
     updatedAt: Date.now(),
   })
   console.log('[Config] saveAppConfig: 配置已保存到 localStorage 和 PouchDB, 固定书签:', pinned.length)
@@ -199,6 +203,7 @@ export async function loadAppConfigFromPouchDB(): Promise<AppConfig | null> {
     widgets: doc.widgets || defaults.widgets,
     autoRefreshInterval: doc.autoRefreshInterval ?? defaults.autoRefreshInterval,
     apps: doc.apps || defaults.apps,
+    layout: normalizeAppLayout(doc.layout),
   }
 }
 
@@ -267,6 +272,7 @@ export function getDefaultAppConfig(): AppConfig {
     },
     autoRefreshInterval: 60,
     apps: {},
+    layout: createEmptyAppLayout(),
   }
 }
 
