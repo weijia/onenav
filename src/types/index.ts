@@ -89,6 +89,8 @@ export interface AppLayout {
   version: number
   groups: AppLayoutGroup[]
   looseOrder: string[]
+  /** 「可用应用」区是否折叠；缺省视为展开，保证升级后行为不变 */
+  looseCollapsed?: boolean
 }
 
 // utags bookmark types (simplified)

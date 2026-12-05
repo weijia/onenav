@@ -34,6 +34,7 @@ import {
   reorderItemInGroup,
   resolveSections,
   toggleGroupCollapsed,
+  toggleLooseCollapsed,
 } from '@/lib/app-layout'
 import { RefreshCw, Loader2, LayoutGrid, Search, Menu, X, CloudOff, AlertTriangle, Plus } from 'lucide-react'
 import { versionDisplay, buildTimeDisplay } from '@/lib/version'
@@ -626,6 +627,10 @@ export default function MainPage() {
     persistLayout(toggleGroupCollapsed(appLayout, groupId))
   }, [appLayout, persistLayout])
 
+  const handleToggleLooseCollapsed = useCallback(() => {
+    persistLayout(toggleLooseCollapsed(appLayout))
+  }, [appLayout, persistLayout])
+
   const handleMoveGroupBy = useCallback((groupId: string, delta: number) => {
     const index = appLayout.groups.findIndex((group) => group.id === groupId)
     if (index < 0) return
@@ -857,6 +862,8 @@ export default function MainPage() {
                     appsById={appsById}
                     groups={sections.groups.map((group) => ({ id: group.id, name: group.name }))}
                     manage={layoutManageMode}
+                    collapsed={appLayout.looseCollapsed === true}
+                    onToggleCollapsed={handleToggleLooseCollapsed}
                     iconSize={appConfig.display.iconSize}
                     borderRadius={appConfig.display.iconBorderRadius}
                     nameSize={appConfig.display.nameSize}

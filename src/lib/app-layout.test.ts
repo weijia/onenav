@@ -28,6 +28,7 @@ import {
   reorderItemInGroup,
   resolveSections,
   setLooseOrder,
+  toggleLooseCollapsed,
 } from './app-layout'
 
 const APPS = ['calendar', 'bookkeeping', 'note-editor']
@@ -213,6 +214,30 @@ describe('可用应用区排序', () => {
     const sections = resolveSections(layout, APPS, (id) => id !== 'calendar' && id !== 'note-editor')
     expect(sections.groups[0].appIds).toEqual([])
     expect(sections.looseAppIds).toEqual(['bookkeeping'])
+  })
+})
+
+describe('可用应用区折叠', () => {
+  it('默认展开：布局里没有 looseCollapsed 字段', () => {
+    const layout = normalizeAppLayout({ groups: [], looseOrder: ['calendar'] })
+    expect(layout.looseCollapsed).toBeUndefined()
+    expect(toggleLooseCollapsed(layout).looseCollapsed).toBe(true)
+  })
+
+  it('折叠后能再展开，且展开时不残留 false（保持字段可选语义）', () => {
+    const collapsed = toggleLooseCollapsed(createEmptyAppLayout())
+    expect(collapsed.looseCollapsed).toBe(true)
+    expect(toggleLooseCollapsed(collapsed)).not.toHaveProperty('looseCollapsed')
+  })
+
+  it('折叠状态过一遍 normalize 仍然保留（序列化往返不丢）', () => {
+    const collapsed = toggleLooseCollapsed(createEmptyAppLayout())
+    expect(normalizeAppLayout(JSON.parse(JSON.stringify(collapsed))).looseCollapsed).toBe(true)
+  })
+
+  it('折叠只影响渲染：应用仍全部在「可用应用」里', () => {
+    const collapsed = toggleLooseCollapsed(createEmptyAppLayout())
+    expect(resolveSections(collapsed, APPS).looseAppIds).toEqual(APPS)
   })
 })
 

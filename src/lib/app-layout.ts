@@ -140,6 +140,8 @@ export function normalizeAppLayout(raw: unknown): AppLayout {
     version: APP_LAYOUT_VERSION,
     groups: renumber(sortByOrder(groups)),
     looseOrder,
+    // 只保留显式 true，缺省即展开——升级后视觉与旧版一致
+    ...(candidate.looseCollapsed === true ? { looseCollapsed: true } : {}),
   }
 }
 
@@ -226,6 +228,17 @@ export function toggleGroupCollapsed(layout: AppLayout, groupId: string): AppLay
       group.id === groupId ? { ...group, collapsed: !group.collapsed } : group,
     ),
   }
+}
+
+/** 折叠/展开「可用应用」区（同样随布局同步，多端一致） */
+export function toggleLooseCollapsed(layout: AppLayout): AppLayout {
+  const next = { ...layout }
+  if (layout.looseCollapsed) {
+    delete next.looseCollapsed
+  } else {
+    next.looseCollapsed = true
+  }
+  return next
 }
 
 // ==================== 条目管理 ====================
