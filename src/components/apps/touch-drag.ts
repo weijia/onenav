@@ -44,10 +44,21 @@ let holdTimer: number | null = null
  *
  * 只挂卡片上不够——真的按到的是卡片里的 `<a>`、图标 `<svg>` 或应用名文本，
  * 事件冒泡链上任何一层被 WebView 特殊处理都可能再弹一次。这里按时间窗口判定：
- * 900ms 内有过 touchstart，就认定这次 contextmenu 是触摸长按来的，直接 preventDefault；
+ * 1200ms 内有过 touchstart，就认定这次 contextmenu 是触摸长按来的，直接 preventDefault；
  * 鼠标右键不受影响。
  */
 let lastTouchAt = 0
+
+/**
+ * 这次 contextmenu 是不是「触摸长按」触发的。
+ *
+ * `preventDefault` 只挡浏览器自己的菜单，**挡不住 React 的 onContextMenu 处理函数**：
+ * 书签卡上就挂着一个「右键 = 打开编辑框」，安卓长按也会走它，于是长按变成改链接、
+ * 触摸序列还被系统取消，拖拽根本起不来。卡片上的处理函数要先用这个判断跳过。
+ */
+export function isTouchContextMenu(): boolean {
+  return Date.now() - lastTouchAt < 1200
+}
 
 function installGlobalTouchMenuGuard(): void {
   if (typeof document === 'undefined') return
@@ -61,7 +72,7 @@ function installGlobalTouchMenuGuard(): void {
   document.addEventListener(
     'contextmenu',
     (event) => {
-      if (Date.now() - lastTouchAt < 900) event.preventDefault()
+      if (Date.now() - lastTouchAt < 1200) event.preventDefault()
     },
     true,
   )

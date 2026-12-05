@@ -16,6 +16,10 @@ interface BookmarkRefCardProps {
  *
  * 这是**引用**，不是副本：卡片只记 url，标题与图标都从当前书签数据里取，
  * 书签改名或换图标后这里自动跟随；书签被删了也不会崩，只是显示为失效并提示清理。
+ *
+ * 元素不用 `<a href>`：安卓对链接有原生长按契约（按住弹「打开链接」菜单并取消触摸序列），
+ * 长按拖拽刚抬起来就被系统抢走，表现就是组里的书签「拖不动」。改成 `<button>` +
+ * `window.open`，与「可用应用」里的应用卡同一套做法。
  */
 export default function BookmarkRefCard({ item, bookmark, iconSize, borderRadius, nameSize }: BookmarkRefCardProps) {
   const [imgError, setImgError] = useState(false)
@@ -26,14 +30,27 @@ export default function BookmarkRefCard({ item, bookmark, iconSize, borderRadius
   const missing = !bookmark
 
   return (
-    <a
-      href={missing ? undefined : url}
-      target="_blank"
-      rel="noreferrer"
+    <button
+      type="button"
+      disabled={missing}
+      onClick={() => {
+        if (!missing) window.open(url, '_blank', 'noopener')
+      }}
       className={`flex flex-col items-center gap-1.5 cursor-pointer bg-transparent border-0 p-0 select-none group no-underline ${
         missing ? 'opacity-50' : ''
       }`}
-      style={{ width: `${iconSize + 24}px`, touchAction: 'manipulation' } as React.CSSProperties}
+      style={
+        {
+          width: `${iconSize + 24}px`,
+          touchAction: 'manipulation',
+          WebkitTouchCallout: 'none',
+          WebkitUserSelect: 'none',
+          WebkitTapHighlightColor: 'transparent',
+          userSelect: 'none',
+          WebkitUserDrag: 'none',
+          color: 'inherit',
+        } as React.CSSProperties
+      }
       title={missing ? `书签已不存在：${url}（可移除这张卡片）` : `${title}\n${url}`}
     >
       <div
@@ -75,6 +92,6 @@ export default function BookmarkRefCard({ item, bookmark, iconSize, borderRadius
       >
         {title}
       </span>
-    </a>
+    </button>
   )
 }

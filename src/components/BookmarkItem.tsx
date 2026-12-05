@@ -2,7 +2,7 @@ import { useState, useRef } from 'react'
 import type { DisplayBookmark } from '@/types'
 import { Edit3, Pin, Globe } from 'lucide-react'
 import { parseDragPayload } from '@/components/apps/drag'
-import { beginTouchDrag } from '@/components/apps/touch-drag'
+import { beginTouchDrag, isTouchContextMenu } from '@/components/apps/touch-drag'
 
 interface BookmarkItemProps {
   bookmark: DisplayBookmark
@@ -82,6 +82,9 @@ export default function BookmarkItem({
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
+    // 安卓长按也会派发 contextmenu：preventDefault 只挡住浏览器菜单，挡不住这里。
+    // 触摸来的 contextmenu 一律不理——长按要交给拖拽；真想改书签，按住不动再松手才弹编辑框。
+    if (isTouchContextMenu()) return
     onEdit?.(bookmark)
   }
 
