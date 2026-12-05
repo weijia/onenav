@@ -194,10 +194,12 @@ describe('applyUpdate', () => {
       },
     })
     const replace = vi.fn()
+    const reload = vi.fn()
     vi.stubGlobal('location', {
+      // 故意带一个?x=1：重载不应改动地址栏，原有参数也不能被丢掉
       href: 'https://a.example/apps/golf/index.html?x=1',
       replace,
-      reload: vi.fn(),
+      reload,
     })
 
     const pending = applyUpdate('https://a.example/')
@@ -207,8 +209,9 @@ describe('applyUpdate', () => {
     await pending
 
     expect(postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
-    expect(replace).toHaveBeenCalledTimes(1)
-    expect(String(replace.mock.calls[0][0])).toContain('_u=')
+    // 原样重载：不拼 _u=（签名/路径托管会把 ?_u=xxx 判成 404）
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(replace).not.toHaveBeenCalled()
   })
 
   it('没有 waiting Worker（SW 异常）→ 注销注册 + 清缓存后重载', async () => {
@@ -230,13 +233,15 @@ describe('applyUpdate', () => {
       },
     })
     const replace = vi.fn()
-    vi.stubGlobal('location', { href: 'https://a.example/', replace, reload: vi.fn() })
+    const reload = vi.fn()
+    vi.stubGlobal('location', { href: 'https://a.example/', replace, reload })
 
     await applyUpdate('https://a.example/')
 
     expect(unregister).toHaveBeenCalledTimes(1)
     expect(deleted).toContain('workbox-precache-v2')
     expect(deleted).toContain('golf-tiles-v1')
-    expect(replace).toHaveBeenCalledTimes(1)
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(replace).not.toHaveBeenCalled()
   })
 })

@@ -302,15 +302,16 @@ export async function checkForUpdate(options?: {
   }
 }
 
-function reloadWithBuster() {
+/**
+ * 重载页面。
+ *
+ * 刻意**不往 URL 上拼 `_u=` 之类的防缓存参数**：在带签名/按路径分发的托管上，
+ * 多出来的查询串会让平台把 `/?_u=xxx` 当成不存在的文件，页面变成一段 404 JSON。
+ * 绕缓存靠 `fetch(..., {cache:'no-store'})`；真要清缓存就注销 SW + 清 Cache Storage。
+ */
+function reloadApp() {
   if (typeof location === 'undefined') return
-  try {
-    const url = new URL(location.href)
-    url.searchParams.set('_u', Date.now().toString(36))
-    location.replace(url.toString())
-  } catch {
-    location.reload()
-  }
+  location.reload()
 }
 
 function waitForControllerChange(timeoutMs = 3000): Promise<void> {
@@ -328,9 +329,11 @@ function waitForControllerChange(timeoutMs = 3000): Promise<void> {
 
 /**
  * 应用更新：
- *  - 有 waiting Worker → 发 SKIP_WAITING，等 controllerchange 后带防缓存参数重载；
+ *  - 有 waiting Worker → 发 SKIP_WAITING，等 controllerchange 后原样重载；
  *  - 没有（SW 异常/未注册，例如后台更新失败）→ 注销 SW、清空 Cache Storage，
- *    再带防缓存参数重载，确保下一次请求真正走网络拿到新页面。
+ *    再原样重载，确保下一次请求真正走网络拿到新页面。
+ *
+ * 两条路径都只用 `location.reload()`：见 `reloadApp` 注释，不要伪造 URL 参数。
  */
 export async function applyUpdate(rootUrl?: string): Promise<void> {
   const container = getServiceWorkerContainer()
@@ -347,7 +350,7 @@ export async function applyUpdate(rootUrl?: string): Promise<void> {
     if (reg?.waiting) {
       reg.waiting.postMessage({ type: 'SKIP_WAITING' })
       await waitForControllerChange()
-      reloadWithBuster()
+      reloadApp()
       return
     }
 
@@ -369,5 +372,5 @@ export async function applyUpdate(rootUrl?: string): Promise<void> {
     /* 缓存不可用时忽略 */
   }
 
-  reloadWithBuster()
+  reloadApp()
 }
