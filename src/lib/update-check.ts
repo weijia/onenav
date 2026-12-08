@@ -36,8 +36,10 @@ export interface SwProbeState {
   waiting: boolean
   /** 检查更新过程中的错误（不影响版本清单通道的结论） */
   error: string | null
-  /** sw.js 是否不可用（404 / 非 JS MIME），此时 SW 通道永久失效 */
+  /** sw.js 是否不可用（404 / 非 JS MIME / 网络不可达），此时 SW 通道永久失效 */
   brokenScript: boolean
+  /** brokenScript 的具体原因（HTTP 404 / MIME text/html / 网络不可达…），便于区分「站点挂了」和「响应头配错」 */
+  brokenReason: string | null
 }
 
 export type UpdateCheckStatus = 'update-available' | 'up-to-date' | 'unknown'
@@ -130,17 +132,41 @@ function getServiceWorkerContainer(): ServiceWorkerContainer | null {
   return nav.serviceWorker
 }
 
-/** 探测 sw.js 本身是否可被浏览器当脚本使用（404 / HTML 错误页 / 非 JS MIME 都算坏） */
-async function probeSwScript(rootUrl: string): Promise<boolean> {
-  if (typeof fetch !== 'function') return false
+/** fetch 抛出的网络层错误（Chrome 的 "Failed to fetch" 等）——和「服务器返回了坏内容」是两码事 */
+export function looksLikeNetworkError(msg: string): boolean {
+  return /failed to fetch|networkerror|network error|load failed|connection (?:was )?(?:reset|refused)|net::|err_|timed? ?out|超时/i.test(
+    msg,
+  )
+}
+
+function describeRemoteError(raw: string | null): string {
+  if (!raw) return '未知原因'
+  if (looksLikeNetworkError(raw)) return `网络不可达（${raw}）`
+  return raw
+}
+
+interface SwScriptProbe {
+  broken: boolean
+  reason: string
+}
+
+/** 探测 sw.js 本身是否可被浏览器当脚本使用（404 / HTML 错误页 / 非 JS MIME / 网络不可达都算坏，但要分开说） */
+async function probeSwScript(rootUrl: string): Promise<SwScriptProbe> {
+  if (typeof fetch !== 'function') return { broken: true, reason: '当前环境不支持 fetch' }
   try {
     const res = await fetch(new URL('sw.js', rootUrl).href, { cache: 'no-store' })
-    if (!res.ok) return true
+    if (!res.ok) return { broken: true, reason: `HTTP ${res.status}` }
     const type = (res.headers.get('content-type') || '').toLowerCase()
-    return !type.includes('javascript')
-  } catch {
-    return true
+    if (type.includes('javascript')) return { broken: false, reason: '' }
+    return { broken: true, reason: `MIME 是 ${type || '(空)'}，不是 JavaScript` }
+  } catch (err) {
+    // 连接被重置 / DNS 失败 / 离线：站点本身访问不了，不能算「MIME 配错」
+    return { broken: true, reason: `网络不可达（${errorMessage(err)}）` }
   }
+}
+
+function swProbeFields(probe: SwScriptProbe): Pick<SwProbeState, 'brokenScript' | 'brokenReason'> {
+  return { brokenScript: probe.broken, brokenReason: probe.broken ? probe.reason : null }
 }
 
 /**
@@ -158,7 +184,7 @@ export async function probeServiceWorker(
       registered: false,
       waiting: false,
       error: '浏览器不支持或已禁用 Service Worker',
-      brokenScript: await probeSwScript(rootUrl),
+      ...swProbeFields(await probeSwScript(rootUrl)),
     }
   }
 
@@ -176,7 +202,7 @@ export async function probeServiceWorker(
       registered: false,
       waiting: false,
       error: '未找到 Service Worker 注册',
-      brokenScript: await probeSwScript(rootUrl),
+      ...swProbeFields(await probeSwScript(rootUrl)),
     }
   }
 
@@ -212,7 +238,7 @@ export async function probeServiceWorker(
     registered: true,
     waiting,
     error,
-    brokenScript: waiting ? false : await probeSwScript(rootUrl),
+    ...swProbeFields(waiting ? { broken: false, reason: '' } : await probeSwScript(rootUrl)),
   }
 }
 
@@ -284,10 +310,24 @@ export async function checkForUpdate(options?: {
     }
   }
 
-  // 远端清单拿不到，且 SW 也没有新 Worker：老实说无法确认，并给出可诊断的原因
-  const details: string[] = [`远端版本清单不可用：${remoteError || '未知原因'}`]
+  // 远端清单拿不到，且 SW 也没有新 Worker：老实说无法确认，并给出可诊断的原因。
+  // 关键区分：fetch 抛错（连不上站点）≠ 站点返回了坏内容（404 / MIME 配错），前者不该说成 sw.js 的问题。
+  const remoteIsNetwork = !!remoteError && looksLikeNetworkError(remoteError)
+  const swIsNetwork = !!sw.brokenReason && sw.brokenReason.startsWith('网络不可达')
+
+  const details: string[] = []
+  if (remoteIsNetwork) {
+    details.push(`连不上站点，远端版本清单（version.json）取不到：${remoteError}`)
+  } else {
+    details.push(`远端版本清单不可用：${describeRemoteError(remoteError)}`)
+  }
   if (sw.error) details.push(`SW 更新检查：${sw.error}`)
-  if (sw.brokenScript) details.push('sw.js 不可用或 MIME 不是 JavaScript')
+  if (sw.brokenScript && !(remoteIsNetwork && swIsNetwork)) {
+    details.push(`sw.js 异常：${sw.brokenReason || '不可用'}`)
+  }
+  if (remoteIsNetwork && swIsNetwork) {
+    details.push('版本清单和 sw.js 都因网络问题失败，不是文件或 MIME 配错；可换网络或稍后重试')
+  }
   if (!sw.supported) details.push('当前浏览器不支持 Service Worker')
 
   return {

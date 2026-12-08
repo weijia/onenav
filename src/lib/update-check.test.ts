@@ -160,9 +160,36 @@ describe('checkForUpdate', () => {
     })
     const r = await checkForUpdate({ rootUrl: 'https://a.example/' })
     expect(r.status).toBe('unknown')
-    expect(r.message).toContain('远端版本清单不可用')
+    expect(r.message).toContain('连不上站点')
     expect(r.message).toContain('Failed to fetch')
     expect(r.sw.brokenScript).toBe(true)
+    expect(r.sw.brokenReason).toContain('HTTP 404')
+  })
+
+  it('连不上站点 ≠ sw.js MIME 配错：两处都是网络错误时只说网络问题', async () => {
+    stubWindow()
+    stubFetch({
+      version: async () => Promise.reject(new TypeError('Failed to fetch')),
+      sw: async () => Promise.reject(new TypeError('Failed to fetch')),
+    })
+    const r = await checkForUpdate({ rootUrl: 'https://a.example/' })
+    expect(r.status).toBe('unknown')
+    expect(r.sw.brokenReason).toContain('网络不可达')
+    expect(r.message).toContain('不是文件或 MIME 配错')
+    expect(r.message).not.toContain('sw.js 异常')
+  })
+
+  it('sw.js 返回 HTML（部署把 404 页当脚本）→ 明确报 MIME 而不是网络', async () => {
+    stubWindow()
+    stubFetch({
+      version: async () => Promise.reject(new Error('Failed to fetch')),
+      sw: async () => textResponse('<html>index</html>', 200),
+    })
+    const r = await checkForUpdate({ rootUrl: 'https://a.example/' })
+    expect(r.status).toBe('unknown')
+    expect(r.sw.brokenReason).toContain('MIME')
+    expect(r.message).toContain('sw.js 异常')
+    expect(r.message).not.toContain('不是文件或 MIME 配错')
   })
 
   it('远端 version.json 404（旧部署）也给出明确结论而不是静默失败', async () => {
