@@ -490,7 +490,7 @@ body { font-family: -apple-system, "Microsoft YaHei", sans-serif; height:100vh; 
 </div>
 <script>
   // 页面版本号（单一来源）。每次修改本文件后请同步递增，便于确认浏览器加载的是不是最新版。
-  window.__APP_VERSION__ = 'v2026.11.15.4';
+  window.__APP_VERSION__ = 'v2026.12.08.1';
   document.getElementById('appVer').textContent = '版本 ' + window.__APP_VERSION__;
 
   /* 调试辅助：清空 Gitee 相关的 IndexedDB 缓存（zen-fs-cache 的 CachedFileSystem
@@ -547,7 +547,7 @@ body { font-family: -apple-system, "Microsoft YaHei", sans-serif; height:100vh; 
     <div class="repo-switch" v-if="!isEmpty">
       <select :value="currentName" @change="onSwitchRepo" :disabled="loading">
         <option v-for="p in providers" :key="p.name" :value="p.name">
-          {{ p.name }} · {{ p.type === 'gitee' ? 'Gitee' : 'Git' }}
+          {{ p.name }} · {{ p.type === 'gitee' ? 'Gitee' : p.type === 'appdata' ? '同步组' : 'Git' }}
         </option>
       </select>
       <button @click="pushPull" :disabled="syncing || loading">{{ isMobile ? '⇅' : '⇅ 推送/拉取' }}</button>
@@ -558,6 +558,8 @@ body { font-family: -apple-system, "Microsoft YaHei", sans-serif; height:100vh; 
 
     <span class="status" v-if="loading">⏳ 加载中…</span>
     <span class="status err" v-if="error">⚠ {{ error }}</span>
+    <span class="status" v-if="zfcNotice" :title="zfcNoticeDetail">⚠ {{ zfcNotice }}</span>
+    <button class="ghost" v-if="zfcNotice" @click="retrySyncGroups" :disabled="loading">⟳ 重试同步组</button>
     <span class="status sync-status" v-if="syncMsg" :title="syncDetail">{{ syncMsg }}</span>
 
     <!-- 宽屏：按钮平铺 -->
@@ -1188,11 +1190,42 @@ const app = createApp({
      * ---------------------------------------------------------------- */
     const ZFC_APP_ID = 'onenav-notebook'
     const ZFC_NOTEBOOKS_KEY = 'notebooks.json'
+    // ★ 未就绪的 appdata 条目暂存键：nb.init() 只认 notebook_providers，把「组没挂上」
+    //   的文档库留在主列表里会让 note-core 直接抛「未注册的数据同步组」。改为暂存到
+    //   独立键，组可用后自动搬回，配置一条都不丢。
+    const ZFC_PENDING_KEY = 'notebook_providers_pending'
     const zfcRepo = ref(null)          // ConfigRepo（可能为 null：离线/加载失败）
     const zfcReady = ref(false)
     const syncPanelOpen = ref(false)   // 「同步设置」面板
     const syncPanelTab = ref('backends') // 'backends' = 添加文档库表单 | 'sync' = 配置仓库管理
+    const zfcNotice = ref('')          // 顶栏提示：被暂存的文档库
+    const zfcNoticeDetail = ref('')
     let zfcConnectPromise = null
+    let zfcConn = null                 // connect() 完整返回（含 whenReplicasReady）
+    let zfcReplicasWaited = false
+    const registeredGroups = new Set()  // 已成功 registerAppDataFS 的 groupId
+    const groupAttachErrors = new Map() // groupId -> 最近一次失败原因
+
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    function readProvidersRaw(key = 'notebook_providers') {
+      try {
+        const raw = localStorage.getItem(key)
+        const list = raw ? JSON.parse(raw) : []
+        return Array.isArray(list) ? list.filter(Boolean) : []
+      } catch { return [] }
+    }
+    function writeProvidersRaw(key, list) {
+      try { localStorage.setItem(key, JSON.stringify(list)) } catch { /* ignore */ }
+    }
+    /** appdata 条目对应的 groupId（非 appdata 返回空串） */
+    function groupIdOf(p) {
+      return (p && p.type === 'appdata' && p.config && p.config.appdata)
+        ? (p.config.appdata.groupId || '') : ''
+    }
+    function providerForGroup(name, groupId) {
+      return { name, type: 'appdata', config: { appdata: { appId: ZFC_APP_ID, groupId } } }
+    }
 
     async function ensureZfc() {
       if (!zfcConnectPromise) {
@@ -1200,9 +1233,10 @@ const app = createApp({
           try {
             const zfc = await window.__loadZenFsConfig()
             const { connect } = zfc
-            const { repo } = await connect(ZFC_APP_ID)
-            zfcRepo.value = repo
-            return repo
+            const conn = await connect(ZFC_APP_ID)
+            zfcConn = conn
+            zfcRepo.value = conn.repo
+            return conn.repo
           } catch (e) {
             console.warn('[zfc] zen-fs-config 连接失败（数据同步组功能不可用）:', e)
             return null
@@ -1212,12 +1246,37 @@ const app = createApp({
       return zfcConnectPromise
     }
 
+    /** 等一次「配置仓库远端副本就绪」。
+     *  换设备 / 换浏览器时，数据同步组的描述符还在远端配置仓库里、本地没拉到，
+     *  此时直接 getAppDataGroup 会「找不到组」。老版本没有该 API 就跳过；
+     *  最多等 2.5s，不拖住首屏。 */
+    async function waitReplicasReady(timeoutMs = 2500) {
+      if (zfcReplicasWaited) return
+      zfcReplicasWaited = true
+      const pending = zfcConn && (zfcConn.whenReplicasReady || zfcConn.replicasReady)
+      if (!pending || typeof pending.then !== 'function') return
+      try {
+        await Promise.race([pending, sleep(timeoutMs)])
+      } catch (e) {
+        console.warn('[zfc] 等待远端副本就绪失败（继续用本地数据）:', e)
+      }
+    }
+
     /** 读取配置仓库里的笔记本注册表 */
     async function readNotebookRegistry(repo) {
       try {
         const reg = repo.getConfig(ZFC_NOTEBOOKS_KEY)
-        if (reg && Array.isArray(reg.notebooks)) return reg
-      } catch { /* ignore */ }
+        if (reg && Array.isArray(reg.notebooks)) return { savedAt: reg.savedAt || 0, notebooks: reg.notebooks }
+      } catch (e) {
+        // 部分版本在 config 缓存尚未加载时 getConfig 会抛错 → 直接读配置文件兜底，
+        // 否则注册表被误判为空，已有的数据同步组就永远不会被挂载。
+        try {
+          const raw = await repo.fs.promises.readFile('/' + ZFC_NOTEBOOKS_KEY)
+          const text = raw instanceof Uint8Array ? new TextDecoder().decode(raw) : String(raw)
+          const parsed = JSON.parse(text)
+          if (parsed && Array.isArray(parsed.notebooks)) return { savedAt: parsed.savedAt || 0, notebooks: parsed.notebooks }
+        } catch { /* ignore */ }
+      }
       return { savedAt: 0, notebooks: [] }
     }
 
@@ -1228,84 +1287,213 @@ const app = createApp({
       } catch (e) { console.warn('[zfc] 注册表写入失败:', e) }
     }
 
-    /** 把一个数据同步组注册进 note-core（appdata provider 可见） */
+    /** 把一个数据同步组注册进 note-core（appdata provider 可见）。单次尝试。 */
     async function attachGroup(repo, groupId) {
+      if (!repo || !groupId) return null
+      if (registeredGroups.has(groupId)) return groupHandles.get(groupId) || null
       try {
         const group = await repo.getAppDataGroup(groupId)
         registerAppDataFS(ZFC_APP_ID, groupId, group)
         // 保留句柄：同步按钮需要读 getSyncStatuses() 拿本次 syncAll 的冲突明细
         groupHandles.set(groupId, group)
+        registeredGroups.add(groupId)
+        groupAttachErrors.delete(groupId)
         return group
       } catch (e) {
-        console.warn('[zfc] 数据同步组不可用:', groupId, e)
+        groupAttachErrors.set(groupId, (e && e.message) ? e.message : String(e))
+        console.warn('[zfc] 数据同步组暂不可用:', groupId, e)
         return null
       }
     }
 
+    /** 挂载一批组：先直接试；失败再等副本就绪 + 短轮询（描述符可能还在远端路上） */
+    async function attachGroups(repo, groupIds, { waitMs = 3000 } = {}) {
+      const ids = [...new Set((groupIds || []).filter(Boolean))]
+      if (!ids.length) return
+      for (const id of ids) if (!registeredGroups.has(id)) await attachGroup(repo, id)
+      if (ids.every((id) => registeredGroups.has(id))) return
+      await waitReplicasReady()
+      const deadline = Date.now() + waitMs
+      while (Date.now() < deadline) {
+        await sleep(400)
+        try { await repo.listAppDataGroups() } catch { /* ignore */ }
+        for (const id of ids) if (!registeredGroups.has(id)) await attachGroup(repo, id)
+        if (ids.every((id) => registeredGroups.has(id))) return
+      }
+    }
+
     /**
-     * 启动接线：连接配置仓库 → 注册全部组 → 迁移旧 Gitee 库 → 生成
+     * 对齐「注册表 / notebook_providers / 已挂载组」这三份数据，并重写 providers。
+     * - 先挂载注册表 ∪ 现有 appdata 条目里出现的所有组；
+     * - appdata 条目只有组真正注册成功才交给 nb.init()，否则搬进 pending 键；
+     * - pending 里的条目一旦组可用就自动搬回（配置不丢，也不会再报「未注册的数据同步组」）；
+     * - 注册表缺项按已注册的组补齐（多设备 / 远端恢复时自愈）。
+     */
+    async function reconcileProviders(repo) {
+      const registry = await readNotebookRegistry(repo)
+      const activeRaw = readProvidersRaw()
+      const pendingRaw = readProvidersRaw(ZFC_PENDING_KEY)
+
+      const required = new Set()
+      for (const n of registry.notebooks) if (n && n.groupId) required.add(n.groupId)
+      for (const p of [...activeRaw, ...pendingRaw]) { const gid = groupIdOf(p); if (gid) required.add(gid) }
+      await attachGroups(repo, [...required])
+
+      const active = []
+      const pending = []
+      const seen = new Set()
+
+      for (const p of activeRaw) {
+        if (!p || !p.name) continue
+        if (p.type === 'appdata') {
+          const gid = groupIdOf(p)
+          if (gid && registeredGroups.has(gid)) { active.push(p); seen.add(p.name) } else pending.push(p)
+          continue
+        }
+        // 旧 Gitee 直连库：同名组已注册就改用组（迁移完成）；组没就绪先保留直连库兜底
+        const reg = p.type === 'gitee' ? registry.notebooks.find((n) => n && n.name === p.name) : null
+        if (reg && registeredGroups.has(reg.groupId)) {
+          if (!seen.has(p.name)) { active.push(providerForGroup(p.name, reg.groupId)); seen.add(p.name) }
+          continue
+        }
+        if (!seen.has(p.name)) { active.push(p); seen.add(p.name) }
+      }
+
+      // 注册表里有、localStorage 里没有的（新设备恢复 / 远端新增）
+      for (const n of registry.notebooks) {
+        if (!n || !n.name || seen.has(n.name)) continue
+        if (registeredGroups.has(n.groupId)) { active.push(providerForGroup(n.name, n.groupId)); seen.add(n.name) }
+        else pending.push(providerForGroup(n.name, n.groupId))
+      }
+
+      // 上次暂存的条目：组已可用 → 搬回主列表
+      for (const p of pendingRaw) {
+        if (!p || !p.name || seen.has(p.name)) continue
+        const gid = groupIdOf(p)
+        if (gid && registeredGroups.has(gid)) { active.push(p); seen.add(p.name) }
+        else pending.push(p)
+      }
+
+      // 注册表自愈：已注册成功的组一定写回注册表，避免下次又「凭空消失」
+      let registryChanged = false
+      for (const p of active) {
+        const gid = groupIdOf(p)
+        if (!gid || !registeredGroups.has(gid)) continue
+        if (registry.notebooks.some((n) => n && (n.groupId === gid || n.name === p.name))) continue
+        registry.notebooks.push({ name: p.name, groupId: gid })
+        registryChanged = true
+      }
+
+      // 同名去重（先到先得），避免 nb 里出现两个同名文档库
+      const dedupe = (list) => {
+        const got = new Set()
+        return list.filter((p) => {
+          if (!p || !p.name || got.has(p.name)) return false
+          got.add(p.name)
+          return true
+        })
+      }
+      const activeNext = dedupe(active)
+      const pendingNext = dedupe(pending)
+
+      // 「恢复数」= 上次暂存、这次真的回到主列表的库（按名字算，避免重复计数）
+      const pendingNames = new Set(pendingRaw.map((p) => p && p.name).filter(Boolean))
+      const activeNames = new Set(activeRaw.map((p) => p && p.name).filter(Boolean))
+      const restored = activeNext.filter((p) => pendingNames.has(p.name) && !activeNames.has(p.name)).length
+
+      writeProvidersRaw('notebook_providers', activeNext)
+      writeProvidersRaw(ZFC_PENDING_KEY, pendingNext)
+      // 当前选中的库被暂存/删掉时清掉选择，否则 nb.init 会再报「找不到 provider」
+      try {
+        const cur = localStorage.getItem('notebook_current')
+        if (cur && !activeNext.some((p) => p.name === cur)) localStorage.removeItem('notebook_current')
+      } catch { /* ignore */ }
+      if (registryChanged) await writeNotebookRegistry(repo, registry.notebooks)
+
+      if (restored) console.log('[zfc] 已恢复数据同步组文档库:', restored)
+      return { active: activeNext, pending: pendingNext, restored }
+    }
+
+    /** 顶栏提示：哪些文档库因为组没就绪被暂存了 */
+    function updateZfcNotice(parked) {
+      const list = (parked || []).filter((p) => p && p.name)
+      if (!list.length) { zfcNotice.value = ''; zfcNoticeDetail.value = ''; return }
+      zfcNotice.value = `文档库${list.map((p) => '「' + p.name + '」').join('')}的同步组未就绪，已暂存`
+      zfcNoticeDetail.value = list.map((p) => {
+        const gid = groupIdOf(p)
+        const why = groupAttachErrors.get(gid)
+        return `${p.name}：groupId=${gid || '(空)'}${why ? ' · ' + why : ''}`
+      }).join('\n') + '\n\n打开「同步设置」检查配置仓库 / 后端后点「应用并刷新文档库」重试。'
+    }
+
+    /** 同步模块不可用时，把所有 appdata 条目挪进 pending（配置不丢，也避免 nb.init 抛错） */
+    function parkAppDataProviders(reason) {
+      const active = readProvidersRaw()
+      const pending = readProvidersRaw(ZFC_PENDING_KEY)
+      const parked = []
+      const kept = []
+      for (const p of active) {
+        if (p && p.type === 'appdata') {
+          const gid = groupIdOf(p)
+          if (gid) groupAttachErrors.set(gid, reason)
+          parked.push(p)
+        } else kept.push(p)
+      }
+      if (!parked.length) return []
+      const byName = new Map()
+      for (const p of [...pending, ...parked]) if (p && p.name) byName.set(p.name, p)
+      writeProvidersRaw('notebook_providers', kept)
+      writeProvidersRaw(ZFC_PENDING_KEY, [...byName.values()])
+      return parked
+    }
+
+    /**
+     * 启动接线：连接配置仓库 → 迁移旧 Gitee 库 → 挂载全部组 → 重建
      * providers 写入 localStorage（note-core 的现有机制）→ nb.init()。
-     * zen-fs-config 不可用时静默跳过（页面仍以旧的 git/gitee 库运行）。
+     * zen-fs-config 不可用时把 appdata 条目暂存，页面仍以 git/gitee 库运行。
      */
     async function bootstrapSyncGroups() {
       const repo = await ensureZfc()
-      if (!repo) return
-
-      const registry = await readNotebookRegistry(repo)
-      const groups = await repo.listAppDataGroups()
+      if (!repo) {
+        updateZfcNotice(parkAppDataProviders('数据同步模块未加载（zen-fs-config 不可用）'))
+        return
+      }
 
       // —— 迁移：localStorage 里旧的直连 gitee 库 → 各建一个数据同步组 ——
-      let localList = []
-      try { localList = JSON.parse(localStorage.getItem('notebook_providers') || '[]') } catch { /* ignore */ }
-      const legacyGitee = localList.filter((p) => p && p.type === 'gitee' && p.config && p.config.gitee)
+      const registry = await readNotebookRegistry(repo)
       let registryChanged = false
+      const legacyGitee = readProvidersRaw().filter((p) => p && p.type === 'gitee' && p.config && p.config.gitee)
       for (const p of legacyGitee) {
+        if (registry.notebooks.some((n) => n && n.name === p.name)) continue
         const g = p.config.gitee
-        const already = registry.notebooks.find((n) => n.name === p.name)
-        if (already) continue
-        const groupId = 'nb-' + (p.name).replace(/[^\w\u4e00-\u9fa5-]/g, '_')
+        const groupId = 'nb-' + String(p.name).replace(/[^\w\u4e00-\u9fa5-]/g, '_')
         try {
           await repo.createAppDataGroup(groupId, [{
             id: 'gitee',
             type: 'Gitee',
             options: { owner: g.owner, repo: g.repo, branch: g.branch || 'master', token: g.token || '' },
             description: '从旧配置迁移的 Gitee 后端',
-          }])
+          }], { name: p.name })
           registry.notebooks.push({ name: p.name, groupId })
           registryChanged = true
           console.log('[zfc] 已迁移旧 Gitee 文档库为数据同步组:', p.name, '→', groupId)
         } catch (e) {
           console.warn('[zfc] 迁移失败（保留原直连库）:', p.name, e)
-          continue // 保留原 gitee 库，不丢配置
+          // 组其实已存在而注册表丢了：直接登记，交给后面的挂载流程
+          try {
+            const groups = await repo.listAppDataGroups()
+            if (groups.some((d) => d && d.id === groupId)) {
+              registry.notebooks.push({ name: p.name, groupId })
+              registryChanged = true
+            }
+          } catch { /* ignore */ }
         }
       }
-
-      // —— 组 → appdata providers（迁移成功的旧 gitee 库改写为 appdata；未迁移的原样保留）——
-      const providersNext = []
-      const registryNames = new Set(registry.notebooks.map((n) => n.name))
-      for (const p of localList) {
-        if (!p) continue
-        const migrated = legacyGitee.find((l) => l.name === p.name)
-          && registry.notebooks.find((n) => n.name === p.name)
-        if (migrated) {
-          providersNext.push({ name: p.name, type: 'appdata', config: { appdata: { appId: ZFC_APP_ID, groupId: migrated.groupId } } })
-        } else {
-          providersNext.push(p)
-        }
-      }
-      // 注册表里有、localStorage 里没有的（新设备恢复 / 配置仓库新增）→ 补上
-      for (const n of registry.notebooks) {
-        if (!providersNext.some((p) => p.name === n.name)) {
-          providersNext.push({ name: n.name, type: 'appdata', config: { appdata: { appId: ZFC_APP_ID, groupId: n.groupId } } })
-        }
-      }
-      if (JSON.stringify(providersNext) !== JSON.stringify(localList)) {
-        try { localStorage.setItem('notebook_providers', JSON.stringify(providersNext)) } catch { /* ignore */ }
-      }
-
-      // —— 挂载全部组 ——
-      for (const n of registry.notebooks) await attachGroup(repo, n.groupId)
       if (registryChanged) await writeNotebookRegistry(repo, registry.notebooks)
+
+      // —— 对齐三份数据：挂组 + 重建 providers（未就绪的暂存，不让 nb.init 报错）——
+      const summary = await reconcileProviders(repo)
+      updateZfcNotice(summary.pending)
       zfcReady.value = true
     }
 
@@ -1322,15 +1510,25 @@ const app = createApp({
           id: backendType.toLowerCase(),
           type: backendType,
           options: backendOptions,
-        }])
+        }], { name })
       } catch (e) {
         window.alert('连接后端失败：' + (e.message || e))
         return false
       }
       const registry = await readNotebookRegistry(repo)
-      registry.notebooks.push({ name, groupId })
-      await writeNotebookRegistry(repo, registry.notebooks)
-      await attachGroup(repo, groupId)
+      if (!registry.notebooks.some((n) => n && n.groupId === groupId)) {
+        registry.notebooks.push({ name, groupId })
+        await writeNotebookRegistry(repo, registry.notebooks)
+      }
+      const group = await attachGroup(repo, groupId)
+      if (!group) {
+        // 组没挂上时不要再 createProvider：否则 note-core 会抛「未注册的数据同步组」，
+        // 且该条目会写进 localStorage，之后每次开页都报同一个错。
+        window.alert('文档库已创建，但数据同步组暂时无法挂载：' +
+          (groupAttachErrors.get(groupId) || '未知原因') +
+          '\n请稍后在「同步设置」点「应用并刷新文档库」重试。')
+        return false
+      }
       try {
         await nb.createProvider('appdata', name, { appdata: { appId: ZFC_APP_ID, groupId } })
         return true
@@ -1358,21 +1556,37 @@ const app = createApp({
     /** UI 面板（独立 zen-fs-config 实例）改了配置 → 落盘 IndexedDB。
      *  这里重读注册表 + 重新挂载组 + 重建 providers（当前会话立即生效）。 */
     async function applySyncChanges() {
-      const repo = zfcRepo.value
+      const repo = zfcRepo.value || await ensureZfc()
       if (!repo) { window.alert('同步模块未就绪'); return }
       try {
-        const registry = await readNotebookRegistry(repo)
-        const localList = JSON.parse(localStorage.getItem('notebook_providers') || '[]')
-        // UI 实例改的都在磁盘上；主实例需重新读组列表（getAppDataGroup 会重读描述符）
-        const providersNext = localList.filter((p) => p.type !== 'appdata')
-        for (const n of registry.notebooks) {
-          await attachGroup(repo, n.groupId)
-          providersNext.push({ name: n.name, type: 'appdata', config: { appdata: { appId: ZFC_APP_ID, groupId: n.groupId } } })
-        }
-        localStorage.setItem('notebook_providers', JSON.stringify(providersNext))
-        window.alert('已应用。共 ' + providersNext.length + ' 个文档库，切换文档库即可使用新后端。')
+        const summary = await reconcileProviders(repo)
+        updateZfcNotice(summary.pending)
+        const parts = [`已应用：${summary.active.length} 个文档库可用`]
+        if (summary.restored) parts.push(`恢复 ${summary.restored} 个`)
+        if (summary.pending.length) parts.push(`暂存 ${summary.pending.length} 个（组未就绪）`)
+        window.alert(parts.join('，') + '。\n切换文档库或刷新页面后生效。')
       } catch (e) {
         window.alert('应用失败：' + (e.message || e))
+      }
+    }
+
+    /** 顶栏「重试」：重新对一遍组（刚在别的设备加好同步组时用） */
+    async function retrySyncGroups() {
+      const repo = zfcRepo.value || await ensureZfc()
+      if (!repo) { window.alert('数据同步模块未就绪（zen-fs-config 加载失败）'); return }
+      try {
+        const summary = await reconcileProviders(repo)
+        updateZfcNotice(summary.pending)
+        if (summary.restored > 0) {
+          if (window.confirm(`已恢复 ${summary.restored} 个文档库，刷新页面后可用。现在刷新？`)) location.reload()
+          return
+        }
+        if (!summary.pending.length) { window.alert('数据同步组均已就绪'); return }
+        window.alert('仍有 ' + summary.pending.length + ' 个文档库的同步组未就绪：' +
+          summary.pending.map((p) => p.name).join('、') +
+          '\n请检查「同步设置」里的配置仓库与后端参数。')
+      } catch (e) {
+        window.alert('重试失败：' + (e.message || e))
       }
     }
 
@@ -1508,6 +1722,14 @@ const app = createApp({
       // 数据同步组接线（迁移旧 Gitee 库 / 恢复注册表），完成后再 nb.init()
       try { await bootstrapSyncGroups() } catch (e) { console.warn('[zfc] bootstrap 失败:', e) }
       try { await nb.init() } catch (e) { /* nb.error 已记录 */ }
+      // 兜底：万一仍有漏网的 appdata 条目（例如其它标签页刚写进 localStorage），
+      // 把 note-core 的原始报错换成可操作提示，不让整页顶栏挂红字。
+      const initErr = String((nb.error && nb.error.value) || '')
+      if (initErr.includes('未注册的数据同步组')) {
+        try { nb.error.value = '' } catch { /* ignore */ }
+        zfcNotice.value = '有文档库的数据同步组未就绪，已跳过'
+        zfcNoticeDetail.value = initErr + '\n\n点「重试」，或在「同步设置」里点「应用并刷新文档库」。'
+      }
     })
 
     onUnmounted(() => {
@@ -1593,10 +1815,16 @@ const app = createApp({
           if (hit) {
             await zfcRepo.value.removeAppDataGroup(hit.groupId)
             groupHandles.delete(hit.groupId)
+            registeredGroups.delete(hit.groupId)
+            groupAttachErrors.delete(hit.groupId)
             await writeNotebookRegistry(zfcRepo.value, registry.notebooks.filter((n) => n.name !== cur.name))
           }
         } catch (e) { console.warn('[zfc] 删除数据同步组失败（仍删除本地条目）:', e) }
       }
+      // 同名的暂存条目一并清掉，避免下次开页又冒出来
+      const pendingNext = readProvidersRaw(ZFC_PENDING_KEY).filter((p) => p.name !== currentName.value)
+      writeProvidersRaw(ZFC_PENDING_KEY, pendingNext)
+      updateZfcNotice(pendingNext)
       nb.deleteProvider(currentName.value)
     }
 
@@ -1822,6 +2050,7 @@ const app = createApp({
       saveStatus, syncMsg, syncDetail, backendOpen, backendType, editorRef,
       // 同步设置（zen-fs-config 数据同步组）
       zfcReady, syncPanelTab, closeSyncPanel, applySyncChanges,
+      zfcNotice, zfcNoticeDetail, retrySyncGroups,
       // 手机适配
       isMobile, moreOpen, toggleSidebar,
       // 派生
