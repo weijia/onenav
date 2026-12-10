@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react'
-import type { AppConfig, TagConfig, WebDAVConfig, ArchiveResult } from '@/types'
+import type { AppConfig, TagConfig, WebDAVConfig, ArchiveResult, FavoritesCleanupMode, FavoritesCleanupResult } from '@/types'
 import { loadWebDAVConfig, saveWebDAVConfig, saveAppConfigToWebDAV, getDefaultAppConfig } from '@/lib/config'
 import { archiveFavorites } from '@/lib/favorites'
-import { archiveFavoritesOnRS, isRemoteStorageFavoritesAvailable } from '@/lib/favorites-remotestorage'
+import { archiveFavoritesOnRS, cleanupArchivedFavoritesOnRS, isRemoteStorageFavoritesAvailable } from '@/lib/favorites-remotestorage'
+import { listBookmarkUrls } from '@/lib/pouchdb'
 import { getStorageCredentials, onStatusChange } from '@/lib/remotestorage-connection'
 import {
   Dialog,
@@ -69,6 +70,47 @@ function ArchiveLogView({ log }: { log: ArchiveResult }) {
   )
 }
 
+// 历史月份清理结果视图（RemoteStorage 侧）
+function CleanupLogView({ log }: { log: FavoritesCleanupResult }) {
+  if (!log) return null
+  const nothing = log.moved === 0 && log.removed === 0 && log.errors.length === 0 && log.skipped.length === 0
+  return (
+    <div className="space-y-3 text-sm">
+      {nothing && <p className="text-white/40">没有需要清理的历史月份。</p>}
+      {(log.moved > 0 || log.removed > 0) && (
+        <p className="text-green-400">
+          {log.moved > 0 && `已移入 archive：${log.moved} 个文件`}
+          {log.moved > 0 && log.removed > 0 && '；'}
+          {log.removed > 0 && `已删除：${log.removed} 个文件（不可恢复）`}
+        </p>
+      )}
+      {log.skipped.length > 0 && (
+        <div>
+          <p className="text-white/40 mb-1">已跳过（{log.skipped.length}）</p>
+          <div className="space-y-1">
+            {log.skipped.map((s, i) => (
+              <p key={i} className="text-white/50 text-xs">{s}</p>
+            ))}
+          </div>
+        </div>
+      )}
+      {log.errors.length > 0 && (
+        <div>
+          <p className="text-red-400 mb-1">失败（{log.errors.length}）</p>
+          <div className="space-y-1">
+            {log.errors.map((e, i) => (
+              <p key={i} className="text-red-300 text-xs">{e.ym}: {e.message}</p>
+            ))}
+          </div>
+          <p className="text-yellow-300/80 text-xs mt-1">
+            出现失败时该月不会被部分清理，下次运行会重试；已移走的文件保留在 archive/ 下，可手动挪回。
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface SettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -77,6 +119,25 @@ interface SettingsDialogProps {
 }
 
 type SettingsTab = 'tags' | 'display' | 'background' | 'widgets' | 'apps' | 'webdav' | 'remotestorage' | 'favorites'
+
+/** 历史月份清理档位（UI 顺序即展示顺序） */
+const CLEANUP_MODES: { value: FavoritesCleanupMode; label: string; hint: string }[] = [
+  {
+    value: 'off',
+    label: '关闭',
+    hint: '只归档，不移动也不删除任何文件。',
+  },
+  {
+    value: 'move',
+    label: '移到 archive（默认）',
+    hint: '移到该月目录下的 archive/ 子目录，可随时手动挪回；不删除数据。',
+  },
+  {
+    value: 'delete',
+    label: '直接删除',
+    hint: '直接删除历史月份的 bm_*.json，文件数归零最快，但不可恢复。',
+  },
+]
 
 const ICON_NAMES = [
   'Globe', 'Code', 'BookOpen', 'Music', 'Video', 'Gamepad2',
@@ -105,6 +166,8 @@ export default function SettingsDialog({ open, onOpenChange, config, onConfigSav
   const [rsConnected, setRsConnected] = useState(false)
   const [rsArchiving, setRsArchiving] = useState(false)
   const [rsArchiveLog, setRsArchiveLog] = useState<ArchiveResult | null>(null)
+  const [rsCleaning, setRsCleaning] = useState(false)
+  const [rsCleanupLog, setRsCleanupLog] = useState<FavoritesCleanupResult | null>(null)
 
   useEffect(() => {
     if (open) {
@@ -831,6 +894,89 @@ export default function SettingsDialog({ open, onOpenChange, config, onConfigSav
                 )}
 
                 {rsArchiveLog && <ArchiveLogView log={rsArchiveLog} />}
+
+                <hr className="border-white/10" />
+
+                <div className="space-y-3 pt-1">
+                  <p className="text-sm font-medium text-white/80">历史月份清理</p>
+                  <p className="text-sm text-white/60">
+                    归档完成后，把更早月份的 <code className="text-white/80">bm_*.json</code> 移入该月目录下的{' '}
+                    <code className="text-white/80">archive/</code> 子目录（默认，可回滚）。
+                    只有「快照存在、条目齐全、书签库里每个 URL 都还在」时才动手，任何一项不满足就整月跳过；
+                    当月与上月不动。
+                  </p>
+
+                  <div className="flex flex-wrap gap-1">
+                    {CLEANUP_MODES.map((m) => {
+                      const active = (localConfig.favoritesCleanup ?? 'move') === m.value
+                      return (
+                        <button
+                          key={m.value}
+                          type="button"
+                          onClick={() => updateConfig({ favoritesCleanup: m.value })}
+                          className={`px-3 py-1.5 text-xs rounded border transition-colors ${
+                            active
+                              ? 'bg-white/20 border-white/40 text-white'
+                              : 'bg-white/5 border-white/10 text-white/50 hover:text-white/80'
+                          }`}
+                          title={m.hint}
+                        >
+                          {m.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="text-xs text-white/40">
+                    {CLEANUP_MODES.find((m) => m.value === (localConfig.favoritesCleanup ?? 'move'))?.hint}
+                  </p>
+                  {(localConfig.favoritesCleanup ?? 'move') === 'delete' && (
+                    <p className="text-xs text-red-400">
+                      直接删除不可恢复（RemoteStorage 没有回收站）。建议先用「移到 archive」观察一个月。
+                    </p>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      onClick={async () => {
+                        setRsCleaning(true)
+                        setRsCleanupLog(null)
+                        try {
+                          const knownUrls = await listBookmarkUrls()
+                          const res = await cleanupArchivedFavoritesOnRS({
+                            mode: localConfig.favoritesCleanup ?? 'move',
+                            keepMonths: 1,
+                            knownUrls,
+                          })
+                          setRsCleanupLog(res)
+                        } catch (e) {
+                          setRsCleanupLog({
+                            moved: 0,
+                            removed: 0,
+                            skipped: [],
+                            errors: [{ ym: '-', message: e instanceof Error ? e.message : String(e) }],
+                          })
+                        } finally {
+                          setRsCleaning(false)
+                        }
+                      }}
+                      disabled={
+                        rsCleaning || !rsConnected || (localConfig.favoritesCleanup ?? 'move') === 'off'
+                      }
+                      className="bg-white/10 hover:bg-white/20 text-white border border-white/20"
+                    >
+                      {rsCleaning ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin mr-1" />
+                          清理中...
+                        </>
+                      ) : (
+                        '立即清理（RemoteStorage）'
+                      )}
+                    </Button>
+                  </div>
+
+                  {rsCleanupLog && <CleanupLogView log={rsCleanupLog} />}
+                </div>
               </div>
             </div>
           )}

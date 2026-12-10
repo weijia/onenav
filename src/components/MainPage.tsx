@@ -2,11 +2,11 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { AppConfig, DisplayBookmark, WebDAVConfig, BookmarksStore, BookmarkEntry, AppVisibility, AppLayout } from '@/types'
 import { loadWebDAVConfig, fetchAppConfig, fetchBookmarks, getDefaultAppConfig, saveAppConfig, saveAppConfigToWebDAV, loadAppConfigFromPouchDB, loadBookmarksFromPouchDB, ensureInitialData, isSyncConfigured } from '@/lib/config'
 import { loadFavoritesBookmarks, archiveFavorites, mergeFavoritesIntoStore, mergeFavoritesData, shouldAutoArchive, type FavoritesLoadProgress } from '@/lib/favorites'
-import { loadFavoritesBookmarksFromRS, archiveFavoritesOnRS } from '@/lib/favorites-remotestorage'
+import { loadFavoritesBookmarksFromRS, archiveFavoritesOnRS, cleanupArchivedFavoritesOnRS } from '@/lib/favorites-remotestorage'
 import { filterByTag, getMostVisitedBookmarks, isDeleted, getFaviconUrl, stringToColor } from '@/lib/bookmarks'
 import { recordClick, loadClickStatsFromWebDAV, togglePinnedBookmark, loadPinnedBookmarks, loadPinnedBookmarksAsync, savePinnedBookmarks } from '@/lib/stats'
 import { clearRemoteStorageLogin, getSavedStorageCredentials, getStorageCredentials, isRemoteStorageAuthError, onStatusChange } from '@/lib/remotestorage-connection'
-import { deleteBookmarkFromEdit, getDeletedBookmarkUrls, getPouchDB, saveBookmark, updateBookmarkFromEdit, upsertBookmarkEntriesFromExternal, type BookmarkEditInput } from '@/lib/pouchdb'
+import { deleteBookmarkFromEdit, getDeletedBookmarkUrls, getPouchDB, listBookmarkUrls, saveBookmark, updateBookmarkFromEdit, upsertBookmarkEntriesFromExternal, type BookmarkEditInput } from '@/lib/pouchdb'
 import { loadFromRemoteStorage } from '@/lib/remotestorage-load'
 import { syncToRemoteStorage } from '@/lib/remotestorage-sync'
 import { loadGiteeFavorites } from '@/lib/gitee-favorites'
@@ -294,6 +294,26 @@ export default function MainPage() {
                 if (isRemoteStorageAuthError(e)) throw e
                 console.error('[FavRS] 自动归档失败:', e)
               })
+
+              // 归档后按配置串一次历史月份清理（只处理「已归档且校验通过」的月份）。
+              // 任何失败都只留日志，不影响收藏加载与主流程。
+              const cleanupMode = config.favoritesCleanup ?? 'move'
+              if (cleanupMode !== 'off') {
+                try {
+                  const knownUrls = await listBookmarkUrls()
+                  const res = await cleanupArchivedFavoritesOnRS({ mode: cleanupMode, keepMonths: 1, knownUrls })
+                  console.info(
+                    `[FavRS] 历史月份清理：移动 ${res.moved}，删除 ${res.removed}，跳过 ${res.skipped.length}，错误 ${res.errors.length}`,
+                    res,
+                  )
+                  if (res.errors.length > 0) {
+                    console.warn('[FavRS] 历史月份清理存在错误（未影响主流程）:', res.errors)
+                  }
+                } catch (e) {
+                  if (isRemoteStorageAuthError(e)) throw e
+                  console.error('[FavRS] 历史月份清理失败（未影响主流程）:', e)
+                }
+              }
             }
             const rsFav = await loadFavoritesBookmarksFromRS((p) => setFavProgress(p)).catch((e) => {
               if (isRemoteStorageAuthError(e)) throw e

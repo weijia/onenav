@@ -1,11 +1,13 @@
-import type { BookmarkEntry, ArchiveResult } from '@/types'
+import type { BookmarkEntry, ArchiveResult, FavoritesCleanupResult } from '@/types'
 import { RemoteStorageFileSystem } from '@/lib/remotestorage-fs'
 import { getSavedStorageCredentials, getStorageCredentials, isRemoteStorageAuthError } from '@/lib/remotestorage-connection'
 import {
   listFavoritesMonthsGeneric,
   loadFavoritesBookmarksGeneric,
   archiveFavoritesGeneric,
+  cleanupArchivedFavoritesGeneric,
   type FavoritesLoadProgress,
+  type FavoritesCleanupOptions,
 } from '@/lib/favorites'
 import type { FavoritesFs } from '@/lib/favorites'
 
@@ -67,6 +69,11 @@ function rsFavoritesFs(): FavoritesFs {
       return []
     },
     exists: (p) => fs.exists(p),
+    // 清理用能力。注意底层 rename 是 readFile → writeFile → unlink 三段，
+    // 不是原子 MOVE，所以调用方必须先 ensureDir 目标目录、再移动。
+    moveFile: (from, to) => fs.rename(from, to),
+    removeFile: (p) => fs.unlink(p),
+    ensureDir: (p) => fs.mkdir(p, { recursive: true }),
   }
 }
 
@@ -78,6 +85,17 @@ export async function loadFavoritesBookmarksFromRS(
 
 export async function archiveFavoritesOnRS(): Promise<ArchiveResult> {
   return archiveFavoritesGeneric(rsFavoritesFs(), 'FavRS')
+}
+
+/**
+ * 历史月份清理（RemoteStorage 侧）。
+ * knownUrls 由调用方传入（本机 PouchDB 全部书签 URL，含已删除文档），
+ * 保证「快照里每个 URL 都还能在本地找回」这条校验用的是真实数据。
+ */
+export async function cleanupArchivedFavoritesOnRS(
+  options: Omit<FavoritesCleanupOptions, 'sourceLabel'> = {}
+): Promise<FavoritesCleanupResult> {
+  return cleanupArchivedFavoritesGeneric(rsFavoritesFs(), { ...options, sourceLabel: 'FavRS' })
 }
 
 // 仅用于保持列表接口一致（供需要时调用，当前主流程直接用泛型函数）

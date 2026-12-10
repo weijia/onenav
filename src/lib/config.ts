@@ -63,6 +63,7 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
     pinnedBookmarks: pinned,
     apps: config.apps,
     layout: config.layout,
+    favoritesCleanup: config.favoritesCleanup,
     updatedAt: Date.now(),
   })
   console.log('[Config] saveAppConfig: 配置已保存到 localStorage 和 PouchDB, 固定书签:', pinned.length)
@@ -204,6 +205,7 @@ export async function loadAppConfigFromPouchDB(): Promise<AppConfig | null> {
     autoRefreshInterval: doc.autoRefreshInterval ?? defaults.autoRefreshInterval,
     apps: doc.apps || defaults.apps,
     layout: normalizeAppLayout(doc.layout),
+    favoritesCleanup: doc.favoritesCleanup ?? defaults.favoritesCleanup,
   }
 }
 
@@ -273,6 +275,7 @@ export function getDefaultAppConfig(): AppConfig {
     autoRefreshInterval: 60,
     apps: {},
     layout: createEmptyAppLayout(),
+    favoritesCleanup: 'move',
   }
 }
 

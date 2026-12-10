@@ -1,4 +1,4 @@
-import type { AppLayout, BookmarkEntry, DisplayConfig, BackgroundConfig, WidgetsConfig } from '@/types'
+import type { AppLayout, BookmarkEntry, DisplayConfig, BackgroundConfig, WidgetsConfig, FavoritesCleanupMode } from '@/types'
 import { getEntryUpdatedAt } from '@/lib/bookmark-conflicts'
 import { isRemoteStorageConfigured, scheduleAutoSync } from '@/lib/remotestorage-sync'
 
@@ -381,6 +381,31 @@ export async function getAllBookmarks(): Promise<BookmarkDoc[]> {
   }
 }
 
+/**
+ * 本机书签库里所有 URL（包含已标记删除的文档）。
+ * 用于收藏清理前校验「快照里每个 URL 都还能在本地找回」。
+ */
+export async function listBookmarkUrls(): Promise<Set<string>> {
+  try {
+    return await withAutoReset(async (database) => {
+      const result = await database.allDocs({
+        startkey: PREFIX.BOOKMARK,
+        endkey: PREFIX.BOOKMARK + '\uffff',
+        include_docs: true,
+      })
+      const urls = new Set<string>()
+      for (const row of result.rows as any[]) {
+        const doc = row.doc as BookmarkDoc | undefined
+        if (doc?.url) urls.add(doc.url)
+      }
+      return urls
+    })
+  } catch (err) {
+    console.error('[PouchDB] listBookmarkUrls error:', err)
+    return new Set()
+  }
+}
+
 export async function getDeletedBookmarkUrls(): Promise<Set<string>> {
   try {
     return withAutoReset(async (database) => {
@@ -528,6 +553,8 @@ export interface AppConfigDoc {
   pinnedBookmarks: string[]
   apps?: Record<string, { hidden: boolean }>
   layout?: AppLayout
+  /** 历史月份收藏清理档位；缺省视为 'move' */
+  favoritesCleanup?: FavoritesCleanupMode
   updatedAt: number
 }
 
@@ -554,6 +581,7 @@ export async function saveAppConfigToPouch(config: Omit<AppConfigDoc, '_id' | 't
       // 调用方只带部分字段时（例如只改固定书签）回退到旧文档的值，避免一次覆盖把分组抹掉。
       apps: config.apps ?? previous?.apps,
       layout: config.layout ?? previous?.layout,
+      favoritesCleanup: config.favoritesCleanup ?? previous?.favoritesCleanup,
       updatedAt: Date.now(),
     }
     

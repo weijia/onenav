@@ -52,6 +52,8 @@ export interface AppConfig {
   autoRefreshInterval?: number // 自动刷新间隔（分钟），0 表示禁用，默认 60
   apps?: Record<string, AppVisibility> // 内置小应用（如记账）的显示/隐藏配置，跨设备同步
   layout?: AppLayout // 应用区分组布局（「我的应用」分组 + 「可用应用」排序），跨设备同步
+  /** 历史月份收藏清理档位；缺省视为 'move'（旧配置升级后行为不变，且不删除数据） */
+  favoritesCleanup?: FavoritesCleanupMode
 }
 
 /** 单个内置应用的可见性配置 */
@@ -162,5 +164,21 @@ export interface RawFavoritesBookmark {
 export interface ArchiveResult {
   archived: string[] // 成功归档的 YYYY-MM
   skipped: string[] // 跳过的 YYYY-MM（已存在 / 当月）
+  errors: { ym: string; message: string }[] // 失败月份
+}
+
+/**
+ * 历史月份收藏清理档位：
+ * - off：只归档不清理
+ * - move：移到该月目录下的 archive/ 子目录（默认，可回滚）
+ * - delete：直接删除（RemoteStorage 无回收站，不可恢复）
+ */
+export type FavoritesCleanupMode = 'off' | 'move' | 'delete'
+
+/** 历史月份清理结果 */
+export interface FavoritesCleanupResult {
+  moved: number // 移动成功的文件数
+  removed: number // 删除成功的文件数
+  skipped: string[] // 跳过的原因（形如 "2026-10 (快照缺失)"）
   errors: { ym: string; message: string }[] // 失败月份
 }
