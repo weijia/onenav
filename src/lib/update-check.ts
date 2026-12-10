@@ -191,7 +191,7 @@ export async function probeServiceWorker(
   let reg: ServiceWorkerRegistration | null = null
   try {
     reg = (await container.getRegistration(rootUrl)) || (await container.getRegistration()) || null
-  } catch (err) {
+  } catch {
     reg = null
     // 取注册失败不致命，继续走版本清单通道
   }

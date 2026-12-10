@@ -621,7 +621,7 @@ export default function GolfNavApp() {
     } catch (e: any) {
       setNotice(`地图初始化失败：${e.message}`)
     }
-  }, [course, center, displayGeom, syncMyPosition, locate])
+  }, [course, center, displayGeom, locate])
 
   // 分类筛选/切洞后的图层同步，保留已有路线；高亮由 syncHighlight 单独负责
   const applyLines = useCallback(() => {
@@ -651,12 +651,17 @@ export default function GolfNavApp() {
   // 高亮状态变化时同步到地图
   useEffect(() => { syncHighlight() }, [highlightIds, syncHighlight])
 
+  // 建图只做一次：用 ref 拿最新的 initMap，避免把 initMap 的依赖（course/center/…）
+  // 塞进挂载 effect，否则数据一更新就会重建地图、丢失当前视野。
+  const initMapRef = useRef(initMap)
+  useEffect(() => { initMapRef.current = initMap }, [initMap])
+
   useEffect(() => {
-    initMap('amap')
+    initMapRef.current('amap')
     return () => {
       try { if (watchIdRef.current != null && navigator.geolocation) navigator.geolocation.clearWatch(watchIdRef.current) } catch { /* ignore */ }
       watchIdRef.current = null
-      try { adapterRef.current && adapterRef.current.destroy() } catch { /* ignore */ }
+      try { if (adapterRef.current) adapterRef.current.destroy() } catch { /* ignore */ }
     }
   }, [])
 

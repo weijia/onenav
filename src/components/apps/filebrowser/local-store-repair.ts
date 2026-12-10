@@ -86,10 +86,20 @@ function isDecodableListing(bytes: Uint8Array): boolean {
   )
 }
 
+/** 文本是否「可读」：只允许制表/换行/回车和可见字符，出现其它控制字符就退回十六进制预览。 */
+function isMostlyReadable(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
+}
+
 function previewOf(bytes: Uint8Array | undefined): string {
   if (!bytes || bytes.length === 0) return '(空)'
   const text = decode(bytes.slice(0, 200))
-  if (text && /^[\x09\x0a\x0d\x20-\x7e\u00a0-\uffff]*$/.test(text)) {
+  if (text && isMostlyReadable(text)) {
     return text.replace(/\s+/g, ' ').slice(0, 120)
   }
   return Array.from(bytes.slice(0, 12))

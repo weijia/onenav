@@ -37,6 +37,23 @@ import { applyImport, parseImportText, precacheTiles, toGeoJSON, type ImportMode
 /** 管理模式固定口令（用户指定） */
 const MANAGE_PASSWORD = '123'
 
+/**
+ * 把浏览器的定位错误码翻译成人能看懂的原因，便于排查「点了没反应」。
+ * 放在模块作用域：放在组件里会让依赖它的 useCallback 每次渲染都换依赖。
+ */
+function describeGeoError(err: GeolocationPositionError): string {
+  switch (err.code) {
+    case err.PERMISSION_DENIED:
+      return '定位权限被拒绝：请在浏览器地址栏/站点设置里允许定位后重试'
+    case err.POSITION_UNAVAILABLE:
+      return '无法获取位置：设备无 GPS 信号或网络定位不可用'
+    case err.TIMEOUT:
+      return '定位超时：请到户外开阔处重试'
+    default:
+      return err.message || '定位失败'
+  }
+}
+
 const PREFS_KEY = 'golf.layerPrefs.v1'
 
 function defaultPrefs(holeCount: number): LayerPrefs {
@@ -149,18 +166,9 @@ export default function GolfApp() {
   // 打开应用自动尝试定位到「我的位置」：桌面/安卓直接生效；
   // iOS 因系统限制（定位必须由用户手势触发）会自动被忽略，此时页面会在超时后给出「请点击定位按钮」的提示，
   // 用户点一下右上角定位图标即可（手势触发后 iOS 才会弹授权框）。
+  // 注意：这段必须放在 locateAndCenter 声明之后 —— 在声明前引用会被
+  // react-hooks（React Compiler）判成「变量在声明前被访问」。
   const autoLocatedRef = useRef(false)
-  useEffect(() => {
-    if (autoLocatedRef.current) return
-    autoLocatedRef.current = true
-    if (!('geolocation' in navigator) || !window.isSecureContext) return
-    const t = window.setTimeout(() => {
-      if (!gpsActive) locateAndCenter()
-    }, 400)
-    return () => window.clearTimeout(t)
-    // 仅挂载时执行一次；locateAndCenter/gpsActive 用初始值即可
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   /** 可见洞：单洞视图只看当前洞（同时仍尊重图层面板里该洞的勾选） */
   const visibleHoles = useMemo(() => {
@@ -397,21 +405,6 @@ export default function GolfApp() {
     setTimeout(() => setPrecacheHint(null), 4000)
   }, [provider])
 
-  // ── GPS ────────────────────────────────────────────────
-  /** 把浏览器的定位错误码翻译成人能看懂的原因，便于排查「点了没反应」 */
-  const describeGeoError = (err: GeolocationPositionError): string => {
-    switch (err.code) {
-      case err.PERMISSION_DENIED:
-        return '定位权限被拒绝：请在浏览器地址栏/站点设置里允许定位后重试'
-      case err.POSITION_UNAVAILABLE:
-        return '无法获取位置：设备无 GPS 信号或网络定位不可用'
-      case err.TIMEOUT:
-        return '定位超时：请到户外开阔处重试'
-      default:
-        return err.message || '定位失败'
-    }
-  }
-
   /** 定位总超时（秒）：超过仍未拿到坐标就明确报错，不再无限转圈 */
   const GPS_TIMEOUT_S = 30
 
@@ -466,32 +459,37 @@ export default function GolfApp() {
    */
   const startGps = useCallback(
     (opts: { highAccuracy: boolean; isFirstTry: boolean }) => {
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current)
-        watchIdRef.current = null
+      // 递归降级用一个内部函数实现：直接引用 startGps 自己会踩到
+      // react-hooks（React Compiler）的「变量在声明前被访问」检查。
+      const attempt = (current: { highAccuracy: boolean; isFirstTry: boolean }) => {
+        if (watchIdRef.current !== null) {
+          navigator.geolocation.clearWatch(watchIdRef.current)
+          watchIdRef.current = null
+        }
+        const id = navigator.geolocation.watchPosition(
+          applyPosition,
+          (err) => {
+            console.warn('[golf] watchPosition 错误:', err.code, err.message, { highAccuracy: current.highAccuracy })
+            // 高精度首定位失败 → 清掉旧 watch，降一级（关闭高精度）再试一次，仍只保留一个请求
+            if (current.highAccuracy && current.isFirstTry) {
+              setGpsError(null)
+              attempt({ highAccuracy: false, isFirstTry: false })
+              return
+            }
+            setGpsPending(false)
+            setGpsError(describeGeoError(err))
+          },
+          {
+            enableHighAccuracy: current.highAccuracy,
+            maximumAge: current.highAccuracy ? 0 : 60000,
+            timeout: current.highAccuracy ? 20000 : 30000,
+          },
+        )
+        watchIdRef.current = id
       }
-      const id = navigator.geolocation.watchPosition(
-        applyPosition,
-        (err) => {
-          console.warn('[golf] watchPosition 错误:', err.code, err.message, { highAccuracy: opts.highAccuracy })
-          // 高精度首定位失败 → 清掉旧 watch，降一级（关闭高精度）再试一次，仍只保留一个请求
-          if (opts.highAccuracy && opts.isFirstTry) {
-            setGpsError(null)
-            startGps({ highAccuracy: false, isFirstTry: false })
-            return
-          }
-          setGpsPending(false)
-          setGpsError(describeGeoError(err))
-        },
-        {
-          enableHighAccuracy: opts.highAccuracy,
-          maximumAge: opts.highAccuracy ? 0 : 60000,
-          timeout: opts.highAccuracy ? 20000 : 30000,
-        },
-      )
-      watchIdRef.current = id
+      attempt(opts)
     },
-    [applyPosition, describeGeoError],
+    [applyPosition],
   )
 
   const handleLocate = useCallback(
@@ -593,6 +591,18 @@ export default function GolfApp() {
     pendingCenterOnUserRef.current = true
     if (!gpsActive) handleLocate()
   }, [userLocation, gpsActive, handleLocate, flyToTarget])
+
+  useEffect(() => {
+    if (autoLocatedRef.current) return
+    autoLocatedRef.current = true
+    if (!('geolocation' in navigator) || !window.isSecureContext) return
+    const t = window.setTimeout(() => {
+      if (!gpsActive) locateAndCenter()
+    }, 400)
+    return () => window.clearTimeout(t)
+    // 仅挂载时执行一次；locateAndCenter/gpsActive 用初始值即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     if (!userLocation) {

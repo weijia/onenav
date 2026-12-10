@@ -249,7 +249,7 @@ export default function FileBrowserApp() {
       // 有缓存时继续显示缓存内容，只在顶部提示「未连上/读取失败」，不整页报错。
       if (!showedCache) setState('error')
     }
-  }, [])
+  }, [loadHostDisks])
 
   // 切换某目录的深挖标记并写回 RS（按卷身份命名空间去重）。
   const toggleMark = useCallback((key: string, path: string) => {

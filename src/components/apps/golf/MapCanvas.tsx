@@ -221,7 +221,6 @@ export default function MapCanvas(props: MapCanvasProps) {
       maxZoom: p.maxZoom,
       attribution: p.attribution,
     }).addTo(map)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.basemapId])
 
   // ── 3. 渲染设施点 / 区域 / 码数线 ────────────────────

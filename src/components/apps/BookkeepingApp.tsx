@@ -484,15 +484,18 @@ function parseImport(text: string, target: ImportTarget = 'auto'): ImportPreview
       const kind = detectRowKind(raw)
       if (kind === 'tx') {
         const r = normalizeRow(raw, fd)
-        r ? txs.push(r) : skipped++
+        if (r) txs.push(r)
+        else skipped++
       } else if (kind === 'price') {
         const r = normalizePriceRow(raw, fd)
-        r ? prices.push(r) : skipped++
+        if (r) prices.push(r)
+        else skipped++
       } else if (kind === 'order') {
         // 京东拆单主单按 schema 规定过滤，不计入"无效"
         if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).is_master_split === true) continue
         const r = normalizeOrderRow(raw, fd)
-        r ? orders.push(r) : skipped++
+        if (r) orders.push(r)
+        else skipped++
         // 订单里「有单价」的商品同时生成价格记录，导入后会出现在统一时间线的「报价」里
         for (const pr of extractOrderPrices(raw, fd)) prices.push(pr)
       } else {

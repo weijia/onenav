@@ -58,7 +58,7 @@ export function useSharedGolfData(fallback?: GolfData): SharedGolfDataApi {
       if (!cancelled) setLoading(false)
     })().catch(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [reloadTick])
+  }, [reloadTick, defaultData])
 
   useEffect(() => {
     const onChange = () => setReloadTick((n) => n + 1)

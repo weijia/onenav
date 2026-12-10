@@ -6,7 +6,8 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'node_modules', '@']),
+  // public/ 里是构建好的第三方产物（如 zen-fs-config-ui 打包文件），不参与源码检查
+  globalIgnores(['dist', 'node_modules', '@', 'public']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

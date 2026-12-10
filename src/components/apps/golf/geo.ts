@@ -71,7 +71,9 @@ export function polylineLengthMeters(path: [number, number][]): number {
 
 const PI = Math.PI
 const KRASOVSKY_A = 6378245.0 // 长半轴
-const KRASOVSKY_EE = 0.00669342162296594323 // 偏心率平方
+// 偏心率平方。原值 0.00669342162296594323 超出双精度能表示的有效位数，
+// 截到 double 能精确往返的长度，避免 no-loss-of-precision。
+const KRASOVSKY_EE = 0.006693421622965943
 
 /** 粗略判断是否在中国境内（境外不做偏移） */
 function outOfChina(lng: number, lat: number): boolean {
