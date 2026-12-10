@@ -36,6 +36,23 @@ interface CalendarEvent {
 
 `id / createdAt / updatedAt` 由 `calendar-store.putEvent` 生成，`color` 按分类色板生成，**导入方不需要也不能指定**。
 
+### 2.1 必填项与表单提示
+
+`title` 与 `date` 必填，两条路径的提示方式不同：
+
+| 路径 | 必填标记 | 校验失败提示 | 超长标题（>200 字） |
+| --- | --- | --- | --- |
+| 手工表单（新增 / 编辑弹窗） | 标签后红色 `*`，输入框带 `required` / `aria-required` | **字段下方一行红字**，输入框红框，焦点落到出错字段；保存失败也显示在弹窗内 | 拦下并提示当前字数 |
+| 粘贴 / 文件导入 | 无（批量场景） | 逐条返回 `缺少标题 title` 等文案 | 静默截断到 200 字 |
+
+规范细节：
+
+- 校验函数 `src/components/apps/calendar/validate.ts` 的 `validateEventDraft({ date, title })` 返回 `{ date?, title? }`，纯函数、可单测。
+- 日期按 `normalizeDateKey` 判定：格式非法（`2026/12/10`）与不存在的日期（`2026-02-30`）都算无效。
+- 标题先 `trim()` 再判空与判长度，纯空格视为空。
+- 手工表单**不再**把校验结果写进页面顶部横幅——那个横幅在弹窗遮罩下层，用户看不见，这也是「点保存像没反应」的真正原因。
+- 顶部横幅继续承担成功类提示（「已保存」「已删除」）。
+
 ## 3. 可粘贴的导入格式
 
 入口：应用顶部「粘贴导入」→ 文本框直接 Ctrl+V / 「读取剪贴板」/「上传 .json」→ 解析预览 → 确认导入。
@@ -93,7 +110,9 @@ interface CalendarEvent {
 | `src/components/apps/calendar/ImportPanel.tsx` | 粘贴/剪贴板/上传、预览、重复策略、逐条写入 |
 | `src/components/apps/calendar/TimelineView.tsx` | 时间线视图渲染（筛选/排序/编辑/删除） |
 | `src/components/apps/calendar/PromptPanel.tsx` | 提示词与示例数据一键复制 |
-| `src/components/apps/CalendarApp.tsx` | 视图切换、搜索、月视图、选中日详情、草稿编辑 |
+| `src/components/apps/CalendarApp.tsx` | 视图切换、搜索、月视图、选中日详情、草稿编辑与字段级校验 |
+| `src/components/apps/calendar/validate.ts` | `validateEventDraft` 纯函数：date 合法性 + title 必填/长度 |
+| `src/components/apps/calendar/validate.test.ts` | 表单校验单测（空/纯空格/非法日期/超长） |
 | `src/lib/calendar-model.ts` | `buildTimelineGroups` / `clockLabel` / 分类色板 / 排序 |
 | `src/lib/calendar-store.ts` | `putEvent` 逐条写入，changes feed 自动触发同步 |
 | `src/components/apps/calendar/format.test.ts` | 解析、归一化、指纹、提示词单测 |

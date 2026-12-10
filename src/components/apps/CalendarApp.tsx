@@ -4,7 +4,7 @@
  * 数据存独立库 onenav-calendar（每条事件一个 cal: 文档），经 universal-sync-v2
  * 与 zen-fs-config v2 数据同步组的文件系统双向同步；不写主库。
  */
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CalendarDays,
   Check,
@@ -41,6 +41,7 @@ import CalendarSyncPanel from '@/components/apps/calendar/CalendarSyncPanel'
 import ImportPanel from '@/components/apps/calendar/ImportPanel'
 import PromptPanel from '@/components/apps/calendar/PromptPanel'
 import TimelineView from '@/components/apps/calendar/TimelineView'
+import { hasDraftErrors, validateEventDraft, type DraftErrors } from '@/components/apps/calendar/validate'
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 const WEEK_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -72,12 +73,32 @@ export default function CalendarApp() {
   const [events, setEvents] = useState<CalendarEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [draft, setDraft] = useState<Draft | null>(null)
+  const [draftErrors, setDraftErrors] = useState<DraftErrors>({})
+  const [draftNotice, setDraftNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [view, setView] = useState<'month' | 'timeline'>('month')
   const [showImport, setShowImport] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
+
+  // 校验失败时把焦点送到出错字段，避免用户以为「点了没反应」
+  const titleInputRef = useRef<HTMLInputElement>(null)
+  const dateInputRef = useRef<HTMLInputElement>(null)
+
+  /** 关闭弹窗：错误与弹窗内提示一起清掉，避免下次打开还挂着上次的红字 */
+  const closeDraft = useCallback(() => {
+    setDraft(null)
+    setDraftErrors({})
+    setDraftNotice('')
+  }, [])
+
+  /** 打开弹窗：先清掉上次的校验痕迹，再装入草稿 */
+  const openDraft = useCallback((next: Draft) => {
+    setDraftErrors({})
+    setDraftNotice('')
+    setDraft(next)
+  }, [])
 
   const load = useCallback(async () => {
     try {
@@ -120,11 +141,16 @@ export default function CalendarApp() {
 
   const save = async () => {
     if (!draft) return
-    const date = normalizeDateKey(draft.date)
-    if (!date || !draft.title.trim()) {
-      setNotice('请填写有效日期和标题')
+    // 校验结论就地渲染在字段下面：顶部横幅在弹窗遮罩下层，用户根本看不见
+    const errors = validateEventDraft(draft)
+    setDraftErrors(errors)
+    if (hasDraftErrors(errors)) {
+      setDraftNotice('')
+      if (errors.title) titleInputRef.current?.focus()
+      else dateInputRef.current?.focus()
       return
     }
+    const date = normalizeDateKey(draft.date) as string
     setSaving(true)
     try {
       const saved = await putEvent({
@@ -135,11 +161,11 @@ export default function CalendarApp() {
       })
       setSelectedDate(saved.date)
       setCursor({ year: Number(saved.date.slice(0, 4)), month: Number(saved.date.slice(5, 7)) })
-      setDraft(null)
+      closeDraft()
       await load()
       setNotice('已保存')
     } catch (e) {
-      setNotice(`保存失败：${String(e)}`)
+      setDraftNotice(`保存失败：${String(e)}`)
     } finally {
       setSaving(false)
     }
@@ -192,7 +218,7 @@ export default function CalendarApp() {
         </div>
         <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => setDraft(emptyDraft(selectedDate))}
+            onClick={() => openDraft(emptyDraft(selectedDate))}
             className="flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-sm hover:bg-sky-500"
           >
             <Plus className="w-4 h-4" /> 新增
@@ -287,7 +313,7 @@ export default function CalendarApp() {
                         {event.body && <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs text-white/60">{event.body}</p>}
                       </button>
                       <button
-                        onClick={() => setDraft(draftFromEvent(event))}
+                        onClick={() => openDraft(draftFromEvent(event))}
                         aria-label="编辑此事件"
                         className="shrink-0 rounded p-1 hover:bg-white/10"
                       >
@@ -324,7 +350,7 @@ export default function CalendarApp() {
                 </button>
               </div>
               <button
-                onClick={() => setDraft(emptyDraft(selectedDate))}
+                onClick={() => openDraft(emptyDraft(selectedDate))}
                 className="flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 text-sm hover:bg-sky-500"
               >
                 <Plus className="w-4 h-4" /> 新增
@@ -377,7 +403,7 @@ export default function CalendarApp() {
                 <p className="text-xs text-white/40">{selectedWeekday ? WEEK_NAMES[selectedWeekday.getDay() === 0 ? 6 : selectedWeekday.getDay() - 1] : ''}</p>
               </div>
               <button
-                onClick={() => setDraft(emptyDraft(selectedDate))}
+                onClick={() => openDraft(emptyDraft(selectedDate))}
                 className="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
               >
                 <Plus className="w-3.5 h-3.5" /> 记录
@@ -396,7 +422,7 @@ export default function CalendarApp() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate font-medium">{event.title}</span>
                           <span className="flex shrink-0 gap-1">
-                            <button onClick={() => setDraft(draftFromEvent(event))} aria-label="编辑" className="rounded p-1 hover:bg-white/10">
+                            <button onClick={() => openDraft(draftFromEvent(event))} aria-label="编辑" className="rounded p-1 hover:bg-white/10">
                               <Pencil className="w-3.5 h-3.5 text-white/60" />
                             </button>
                             <button onClick={() => void remove(event)} aria-label="删除" className="rounded p-1 hover:bg-white/10">
@@ -426,7 +452,7 @@ export default function CalendarApp() {
             setCursor({ year: Number(date.slice(0, 4)), month: Number(date.slice(5, 7)) })
             setView('month')
           }}
-          onEdit={(event) => setDraft(draftFromEvent(event))}
+          onEdit={(event) => openDraft(draftFromEvent(event))}
           onRemove={(event) => void remove(event)}
         />
       )}
@@ -437,26 +463,41 @@ export default function CalendarApp() {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setDraft(null)
+            if (e.target === e.currentTarget) closeDraft()
           }}
         >
           <div className="w-full max-w-lg rounded-xl bg-slate-900 border border-white/15 p-5 shadow-xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-medium">{draft.id ? '编辑事件' : '新增事件 / 记录'}</h3>
-              <button onClick={() => setDraft(null)} aria-label="关闭" className="rounded p-1 hover:bg-white/10">
+              <button onClick={closeDraft} aria-label="关闭" className="rounded p-1 hover:bg-white/10">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block text-xs text-white/60">
-                  日期
+                  日期 <span className="text-rose-400">*</span>
                   <input
+                    ref={dateInputRef}
                     type="date"
                     value={draft.date}
-                    onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-                    className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm text-white [color-scheme:dark]"
+                    required
+                    aria-required="true"
+                    aria-invalid={draftErrors.date ? true : undefined}
+                    aria-describedby={draftErrors.date ? 'calendar-date-error' : undefined}
+                    onChange={(e) => {
+                      setDraft({ ...draft, date: e.target.value })
+                      setDraftErrors((prev) => ({ ...prev, date: undefined }))
+                    }}
+                    className={`mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm text-white [color-scheme:dark] ${
+                      draftErrors.date ? 'border border-rose-400/70' : ''
+                    }`}
                   />
+                  {draftErrors.date && (
+                    <p id="calendar-date-error" role="alert" className="mt-1 text-[11px] text-rose-400">
+                      {draftErrors.date}
+                    </p>
+                  )}
                 </label>
                 <label className="block text-xs text-white/60">
                   分类
@@ -472,13 +513,28 @@ export default function CalendarApp() {
                 </label>
               </div>
               <label className="block text-xs text-white/60">
-                标题
+                标题 <span className="text-rose-400">*</span>
                 <input
+                  ref={titleInputRef}
                   value={draft.title}
-                  onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                  required
+                  aria-required="true"
+                  aria-invalid={draftErrors.title ? true : undefined}
+                  aria-describedby={draftErrors.title ? 'calendar-title-error' : undefined}
+                  onChange={(e) => {
+                    setDraft({ ...draft, title: e.target.value })
+                    setDraftErrors((prev) => ({ ...prev, title: undefined }))
+                  }}
                   placeholder="这一天要做什么 / 发生了什么"
-                  className="mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/30"
+                  className={`mt-1 w-full rounded-lg bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/30 ${
+                    draftErrors.title ? 'border border-rose-400/70' : ''
+                  }`}
                 />
+                {draftErrors.title && (
+                  <p id="calendar-title-error" role="alert" className="mt-1 text-[11px] text-rose-400">
+                    {draftErrors.title}
+                  </p>
+                )}
               </label>
               <label className="flex items-center gap-2 text-sm">
                 <input
@@ -522,8 +578,13 @@ export default function CalendarApp() {
                 />
               </label>
             </div>
+            {draftNotice && (
+              <p role="alert" className="mt-3 rounded-lg bg-rose-500/15 px-3 py-2 text-[11px] text-rose-300">
+                {draftNotice}
+              </p>
+            )}
             <div className="mt-5 flex justify-end gap-2">
-              <button onClick={() => setDraft(null)} className="rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/20">
+              <button onClick={closeDraft} className="rounded-lg bg-white/10 px-4 py-2 text-sm hover:bg-white/20">
                 取消
               </button>
               <button
