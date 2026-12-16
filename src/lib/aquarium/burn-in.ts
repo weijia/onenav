@@ -114,3 +114,29 @@ export function noteInteraction(state: BurnInState, nowMs: number): BurnInState 
 export function speedScaleFor(screensaver: boolean): number {
   return screensaver ? SCREENSAVER_SPEED : 1
 }
+
+/** HUD 最暗不透明度：再低看不清，再高就等于固定亮块 */
+export const HUD_OPACITY_MIN = 0.85
+
+export interface HudPresentation {
+  /** 直接给 DOM 的 transform：跟画面共用同一套位移，避免文字钉死在同一像素 */
+  transform: string
+  /** 跟亮度呼吸同步起伏；屏保态为 0（DOM 元素不进 canvas，只能显式压到全透明） */
+  opacity: number
+}
+
+/**
+ * HUD（左上角喂食计数、右上角全屏按钮等 DOM 覆盖层）的防烧屏表现。
+ *
+ * Canvas 内容靠 `ctx.translate` 漂移，但 DOM 覆盖层不在画布里，必须单独套一层
+ * `translate3d` 才能一起动；否则这块高对比文字就成了唯一的固定亮块。
+ */
+export function hudPresentation(tick: BurnInTick): HudPresentation {
+  if (tick.screensaver) {
+    return { transform: `translate3d(${tick.offsetX}px, ${tick.offsetY}px, 0)`, opacity: 0 }
+  }
+  const span = BREATH_AMPLITUDE * 2
+  const ratio = Math.max(0, Math.min(1, (tick.brightness - (1 - BREATH_AMPLITUDE)) / span))
+  const opacity = Math.round((HUD_OPACITY_MIN + (1 - HUD_OPACITY_MIN) * ratio) * 100) / 100
+  return { transform: `translate3d(${tick.offsetX}px, ${tick.offsetY}px, 0)`, opacity }
+}

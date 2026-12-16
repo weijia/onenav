@@ -12,10 +12,12 @@ import {
 } from '@/lib/aquarium/sim'
 import {
   createBurnInState,
+  hudPresentation,
   noteInteraction,
   speedScaleFor,
   tickBurnIn,
   type BurnInState,
+  type HudPresentation,
 } from '@/lib/aquarium/burn-in'
 import { drawScene } from '@/lib/aquarium/render'
 import { createWakeLock, wakeLockLabel, type WakeLockStatus } from '@/lib/aquarium/wake-lock'
@@ -53,6 +55,8 @@ function writeFeedStats(stats: FeedStats): void {
 export default function AquariumApp() {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const hudRef = useRef<HTMLDivElement | null>(null)
+  const hudAppliedRef = useRef<HudPresentation | null>(null)
   const stateRef = useRef<AquariumState>(createAquariumState())
   const burnRef = useRef<BurnInState | null>(null)
   const qualityRef = useRef(createQualityTracker())
@@ -178,6 +182,16 @@ export default function AquariumApp() {
           reducedMotion,
         })
       }
+
+      // HUD 是 DOM 覆盖层，不在画布里：单独套同一套位移与呼吸，否则这块文字
+      // 才是整个页面唯一钉死在同一像素上的高对比亮块（OLED 最容易留影）。
+      const hud = hudRef.current
+      if (hud) {
+        const next = hudPresentation(burn)
+        if (next.transform !== hudAppliedRef.current?.transform) hud.style.transform = next.transform
+        if (next.opacity !== hudAppliedRef.current?.opacity) hud.style.opacity = String(next.opacity)
+        hudAppliedRef.current = next
+      }
     }
 
     rafRef.current = requestAnimationFrame(loop)
@@ -300,10 +314,12 @@ export default function AquariumApp() {
         </div>
       )}
 
-      {/* HUD：屏保态整体淡出，避免长时间固定元素留在 OLED 上 */}
+      {/* HUD：跟画面共用同一套像素位移与明暗呼吸（由主循环写 transform/opacity），
+          屏保态压到全透明——它不在 canvas 里，靠 ctx.translate 是带不动的 */}
       <div
-        className={`absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 transition-opacity duration-700 ${
-          screensaver ? 'opacity-0 pointer-events-none' : 'opacity-100'
+        ref={hudRef}
+        className={`absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 transition-opacity duration-700 will-change-transform ${
+          screensaver ? 'pointer-events-none' : ''
         }`}
       >
         <div className="flex flex-wrap items-center gap-2">
@@ -342,12 +358,8 @@ export default function AquariumApp() {
         </div>
       </div>
 
-      {/* 屏保态提示：极淡，不制造新的烧屏源 */}
-      {screensaver && (
-        <div className="absolute inset-x-0 bottom-4 text-center text-[11px] text-cyan-100/20 pointer-events-none">
-          屏保模式 · 轻触屏幕唤醒
-        </div>
-      )}
+      {/* 屏保态提示：3 秒后自己隐掉，不在屏保期间留一条固定淡字 */}
+      {screensaver && <ScreensaverHint />}
 
       {/* 首次进入的引导，几秒后自己消失 */}
       <IntroHint />
@@ -367,6 +379,24 @@ function IntroHint() {
       <p className="px-4 py-2 rounded-2xl bg-black/40 backdrop-blur text-cyan-100/80 text-sm border border-cyan-300/20">
         点任意位置喂鱼 · 右上角可全屏
       </p>
+    </div>
+  )
+}
+
+/** 屏保提示：只在刚进入屏保的头 3 秒出现，之后淡出——屏保可能持续几小时，不能留固定字 */
+function ScreensaverHint() {
+  const [visible, setVisible] = useState(true)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return (
+    <div
+      className={`absolute inset-x-0 bottom-4 text-center text-[11px] text-cyan-100/20 pointer-events-none transition-opacity duration-1000 ${
+        visible ? 'opacity-100' : 'opacity-0'
+      }`}
+    >
+      屏保模式 · 轻触屏幕唤醒
     </div>
   )
 }

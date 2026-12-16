@@ -4,9 +4,11 @@
 import { describe, it, expect } from 'vitest'
 import {
   BREATH_AMPLITUDE,
+  HUD_OPACITY_MIN,
   MAX_SHIFT_PX,
   SCREENSAVER_BRIGHTNESS,
   createBurnInState,
+  hudPresentation,
   noteInteraction,
   pickShift,
   speedScaleFor,
@@ -76,5 +78,22 @@ describe('aquarium/burn-in', () => {
     const reduced = tickBurnIn(state, 60_000, () => 0.5, {}, true)
     expect(reduced.shifted).toBe(false)
     expect(reduced.brightness).toBe(1)
+  })
+
+  it('HUD 跟画面共用同一套位移（不再钉死在同一像素）', () => {
+    const state = { ...createBurnInState(0, () => 0.5), offsetX: -3, offsetY: 2, nextShiftAt: 10 * 60_000 }
+    const tick = tickBurnIn(state, 60_000, () => 0.5)
+    expect(tick.offsetX).toBe(-3)
+    expect(tick.offsetY).toBe(2)
+    expect(hudPresentation(tick).transform).toBe('translate3d(-3px, 2px, 0)')
+  })
+
+  it('HUD 不透明度跟着呼吸在 0.85–1 之间，屏保态压到 0', () => {
+    const state = createBurnInState(0, () => 0)
+    const high = hudPresentation(tickBurnIn(state, 3_750))
+    const low = hudPresentation(tickBurnIn(state, 11_250))
+    expect(high.opacity).toBeCloseTo(1, 2)
+    expect(low.opacity).toBeCloseTo(HUD_OPACITY_MIN, 2)
+    expect(hudPresentation(tickBurnIn(state, 10 * 60_000)).opacity).toBe(0)
   })
 })
