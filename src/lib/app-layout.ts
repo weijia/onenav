@@ -351,8 +351,10 @@ export function resolveSections(
   layout: AppLayout,
   appIds: string[],
   isAppAvailable?: (id: string) => boolean,
+  isBookmarkVisible?: (item: AppLayoutItem) => boolean,
 ): { groups: ResolvedGroup[]; looseAppIds: string[] } {
   const available = (id: string) => (isAppAvailable ? isAppAvailable(id) : true)
+  const visibleBookmark = (item: AppLayoutItem) => (isBookmarkVisible ? isBookmarkVisible(item) : true)
   const grouped = groupedAppIds(layout)
 
   const groups: ResolvedGroup[] = sortByOrder(layout.groups).map((group) => {
@@ -360,7 +362,7 @@ export function resolveSections(
     const entries = group.items
       .slice()
       .sort((a, b) => a.order - b.order)
-      .filter((item) => item.kind === 'bookmark' || available(item.id))
+      .filter((item) => (item.kind === 'bookmark' ? visibleBookmark(item) : available(item.id)))
     return {
       id: group.id,
       name: group.name,
@@ -390,6 +392,9 @@ export function resolveSections(
 /**
  * 清理失效引用：不存在于 manifest 的应用条目、已被删除的书签条目。
  * 用于书签被删后不留下「点了没反应」的卡片。
+ *
+ * `external: true` 的收藏源外链从来不在本地书签库里，由本函数自己豁免，
+ * 不依赖调用方把外链 url 混进有效集合（混进去反而会掩盖调用方的口径错误）。
  */
 export function pruneLayout(
   layout: AppLayout,
@@ -403,13 +408,45 @@ export function pruneLayout(
     groups: layout.groups.map((group) => ({
       ...group,
       items: renumber(
-        group.items.filter((item) =>
-          item.kind === 'app' ? validApps.has(item.id) : validBookmarks.has(item.url || item.id),
-        ),
+        group.items.filter((item) => {
+          if (item.kind === 'app') return validApps.has(item.id)
+          if (item.external === true) return true
+          return validBookmarks.has(item.url || item.id)
+        }),
       ),
     })),
     looseOrder: layout.looseOrder.filter((id) => validApps.has(id)),
   }
+}
+
+/** 判定失效引用所需的三份事实。 */
+export interface BookmarkVisibilityState {
+  /** 本地书签库里现存的 key（url 或 id）。 */
+  known: ReadonlySet<string>
+  /** 已被软删除的 key（`deleted: true` 的书签，删除标记同步到本机后才有）。 */
+  deleted: ReadonlySet<string>
+  /** 本机是否已完成过一次成功的书签库加载。false 时一律「未知 → 显示」。 */
+  loaded: boolean
+}
+
+/**
+ * 组内书签引用是否该显示。顺序固定，任何一条改动都可能造成误删或死卡：
+ * 1. `external === true` → 显示（外链不在本地库，永远不算失效）；
+ * 2. 本地库命中 → 显示；
+ * 3. 软删除集合命中 → 隐藏（删除是明确信号）；
+ * 4. 其余情况只有在「本机已成功加载过一次」时才隐藏。
+ *
+ * 第 4 条是刻意的：宁可多留一张灰卡，也不要在同步还没跟上时让卡片凭空消失。
+ */
+export function isBookmarkRefVisible(
+  item: AppLayoutItem,
+  state: BookmarkVisibilityState,
+): boolean {
+  const key = item.url || item.id
+  if (item.external === true) return true
+  if (state.known.has(key)) return true
+  if (state.deleted.has(key)) return false
+  return !state.loaded
 }
 
 /**

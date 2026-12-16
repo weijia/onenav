@@ -28,8 +28,10 @@ import {
   addGroup,
   addItemToGroup,
   createEmptyAppLayout,
+  isBookmarkRefVisible,
   moveGroup,
   normalizeAppLayout,
+  pruneLayout,
   removeGroup,
   removeItemFromGroup,
   renameGroup,
@@ -38,6 +40,7 @@ import {
   toggleGroupCollapsed,
   toggleLooseCollapsed,
 } from '@/lib/app-layout'
+import type { BookmarkVisibilityState } from '@/lib/app-layout'
 import { RefreshCw, Loader2, LayoutGrid, Search, Menu, X, CloudOff, AlertTriangle, Plus } from 'lucide-react'
 import { versionDisplay, buildTimeDisplay } from '@/lib/version'
 
@@ -56,6 +59,44 @@ export function unionAppsVisibility(
 }
 const PENDING_BOOKMARK_SYNC_KEY = 'onenav:pendingBookmarkSync'
 const SYNC_HINT_DISMISSED_KEY = 'onenav:syncHintDismissed'
+/** 清理失效引用前的布局备份：只存本机 localStorage，不随配置 fan-out */
+const LAYOUT_BACKUP_KEY = 'onenav:layoutBackup'
+
+interface LayoutBackup {
+  at: number
+  layout: AppLayout
+}
+
+/** 读本机布局备份；坏数据一律当作没有备份（宁可禁用撤销，也不要恢复出一个坏布局） */
+function readLayoutBackup(): LayoutBackup | null {
+  try {
+    const raw = localStorage.getItem(LAYOUT_BACKUP_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<LayoutBackup> | null
+    if (!parsed || typeof parsed !== 'object' || !parsed.layout) return null
+    return { at: typeof parsed.at === 'number' ? parsed.at : 0, layout: normalizeAppLayout(parsed.layout) }
+  } catch {
+    return null
+  }
+}
+
+function writeLayoutBackup(layout: AppLayout): number | null {
+  const at = Date.now()
+  try {
+    localStorage.setItem(LAYOUT_BACKUP_KEY, JSON.stringify({ at, layout } satisfies LayoutBackup))
+    return at
+  } catch {
+    return null
+  }
+}
+
+function clearLayoutBackup(): void {
+  try {
+    localStorage.removeItem(LAYOUT_BACKUP_KEY)
+  } catch {
+    /* 存不下就没什么可清的 */
+  }
+}
 
 /** 取 URL 的主机名，非法 URL 时回退为原串（避免渲染配色时抛错） */
 function safeHostname(url: string): string {
@@ -102,6 +143,12 @@ export default function MainPage() {
   // 来自 Gitee 公共收藏源的外链，渲染到书签区顶部的「应用」入口，点击在新标签页打开
   const [giteeApps, setGiteeApps] = useState<{ url: string; title: string; tags: string[] }[]>([])
   const deletedBookmarkUrlsRef = useRef<Set<string>>(new Set())
+  // 本机是否已完成过一次「成功的」书签库加载。
+  // 为 false 时一律把「本地库没有这条书签」当作未知，卡片照常显示——
+  // 否则首屏还没读完、或 PouchDB 同步没跟上时，一次清理就会把整组卡片删空。
+  const [bookmarksLoaded, setBookmarksLoaded] = useState(false)
+  // 「撤销上次清理」是否可用，取决于本机 localStorage 里有没有备份
+  const [layoutBackupAt, setLayoutBackupAt] = useState<number | null>(() => readLayoutBackup()?.at ?? null)
   const backgroundSyncRunningRef = useRef(false)
   const pendingSyncRevisionRef = useRef(0)
   const [favProgress, setFavProgress] = useState<FavoritesLoadProgress | null>(null)
@@ -197,10 +244,12 @@ export default function MainPage() {
       }
       // 应用可见性配置跨来源并集合并（任一来源 hidden:true 都保留）
       let mergedApps = { ...(config.apps || {}) }
+      setBookmarksLoaded(false)
       const localStore = await loadBookmarksFromPouchDB().catch((err) => {
         console.error('[Sync] 本地书签读取失败，按空数据处理:', err)
         return null
       })
+      if (localStore) setBookmarksLoaded(true)
       deletedBookmarkUrlsRef.current = await getDeletedBookmarkUrls().catch(() => new Set<string>())
       const pinned = await loadPinnedBookmarksAsync().catch(() => [] as string[])
 
@@ -268,7 +317,7 @@ export default function MainPage() {
           await fetchBookmarks(wdav, config.bookmarkPath)
           // fetchBookmarks 已将 WebDAV 书签 upsert 到 PouchDB，重新从 PouchDB 加载以获取合并后的完整数据
           const storeToRender = await loadBookmarksFromPouchDB()
-          if (storeToRender) { renderStore(storeToRender, config); lastStore = storeToRender }
+          if (storeToRender) { renderStore(storeToRender, config); lastStore = storeToRender; setBookmarksLoaded(true) }
         } catch (err) {
           console.error('[Sync] WebDAV 加载失败:', err)
         }
@@ -359,6 +408,7 @@ export default function MainPage() {
           if (rsStore) {
             renderStore(rsStore, config)
             lastStore = rsStore
+            setBookmarksLoaded(true)
           } else if (favoritesDataRef.current && lastStore) {
             // RS 无书签 store 但有 RS 收藏：用已有 store 触发合并渲染
             renderStore(lastStore, config)
@@ -442,6 +492,7 @@ export default function MainPage() {
     const loadAndFilter = async () => {
       const store = await loadBookmarksFromPouchDB().catch(() => null)
       deletedBookmarkUrlsRef.current = await getDeletedBookmarkUrls().catch(() => new Set<string>())
+      if (store) setBookmarksLoaded(true)
       // 不判断 store 是否存在：renderStore 内部会在「本机无数据但有外部收藏源」时用空 store 渲染
       renderStore(store, appConfig)
     }
@@ -559,6 +610,7 @@ export default function MainPage() {
     deletedBookmarkUrlsRef.current = await getDeletedBookmarkUrls()
     if (store) {
       renderStore(store, appConfig)
+      setBookmarksLoaded(true)
     }
     markBookmarkSyncPending()
     runBookmarkSyncInBackground()
@@ -574,6 +626,7 @@ export default function MainPage() {
     deletedBookmarkUrlsRef.current = await getDeletedBookmarkUrls()
     if (store) {
       renderStore(store, appConfig)
+      setBookmarksLoaded(true)
     }
     markBookmarkSyncPending()
     runBookmarkSyncInBackground()
@@ -626,10 +679,36 @@ export default function MainPage() {
     return map
   }, [allBookmarks])
 
+  // 失效引用的判定事实：本地库现存 key + 软删除 key + 本机是否已成功加载过一次。
+  // 注意 `deletedBookmarkUrlsRef.current` 是就地 add 的同一个 Set，所以不必进依赖。
+  const bookmarkVisibility = useMemo<BookmarkVisibilityState>(() => ({
+    known: new Set(allBookmarks.map((bookmark) => bookmark.url)),
+    deleted: deletedBookmarkUrlsRef.current,
+    loaded: bookmarksLoaded,
+  }), [allBookmarks, bookmarksLoaded])
+
   const sections = useMemo(
-    () => resolveSections(appLayout, visibleApps.map((app) => app.id)),
-    [appLayout, visibleApps]
+    () => resolveSections(
+      appLayout,
+      visibleApps.map((app) => app.id),
+      undefined,
+      // 整理模式要把失效卡片也画出来（带标记），否则用户看不到「这里原本有一张卡」
+      (item) => layoutManageMode || isBookmarkRefVisible(item, bookmarkVisibility),
+    ),
+    [appLayout, visibleApps, layoutManageMode, bookmarkVisibility]
   )
+
+  /** 停在分组里的失效书签引用（不含外链、且只在书签库加载成功后才可能非空） */
+  const invalidBookmarkKeys = useMemo(() => {
+    const keys: string[] = []
+    for (const group of appLayout.groups) {
+      for (const item of group.items) {
+        if (item.kind !== 'bookmark') continue
+        if (!isBookmarkRefVisible(item, bookmarkVisibility)) keys.push(item.url || item.id)
+      }
+    }
+    return keys
+  }, [appLayout, bookmarkVisibility])
 
   /** 布局变更统一走这里：先落本地/PouchDB，再推 WebDAV 与 RemoteStorage */
   const persistLayout = useCallback((next: AppLayout) => {
@@ -641,6 +720,30 @@ export default function MainPage() {
   const handleCreateGroup = useCallback(() => {
     persistLayout(addGroup(appLayout, '新分组'))
   }, [appLayout, persistLayout])
+
+  /**
+   * 清理失效引用：手动触发、先备份再落盘。
+   * 落盘会 fan-out 到 PouchDB / WebDAV / RemoteStorage，多端是 LWW，
+   * 删错了没法从别的设备捞回来——所以必须有备份 + 撤销。
+   */
+  const handleCleanupLayout = useCallback(() => {
+    if (invalidBookmarkKeys.length === 0) return
+    setLayoutBackupAt(writeLayoutBackup(appLayout))
+    const validUrls = new Set(allBookmarks.map((bookmark) => bookmark.url))
+    persistLayout(pruneLayout(appLayout, visibleApps.map((app) => app.id), validUrls))
+  }, [appLayout, allBookmarks, invalidBookmarkKeys.length, persistLayout, visibleApps])
+
+  /** 撤销上次清理：从本机备份恢复并重新落盘（备份不进同步，只影响本机这一次操作） */
+  const handleUndoCleanup = useCallback(() => {
+    const backup = readLayoutBackup()
+    if (!backup) {
+      setLayoutBackupAt(null)
+      return
+    }
+    persistLayout(backup.layout)
+    clearLayoutBackup()
+    setLayoutBackupAt(null)
+  }, [persistLayout])
 
   const handleRenameGroup = useCallback((groupId: string, name: string) => {
     persistLayout(renameGroup(appLayout, groupId, name))
@@ -1103,6 +1206,10 @@ export default function MainPage() {
         }}
         config={appConfig}
         onConfigSave={handleConfigSave}
+        layoutInvalidCount={invalidBookmarkKeys.length}
+        onCleanupLayout={handleCleanupLayout}
+        layoutBackupAt={layoutBackupAt}
+        onUndoLayoutCleanup={handleUndoCleanup}
       />
     </div>
   )

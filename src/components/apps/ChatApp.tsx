@@ -1,0 +1,446 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRight, LogOut, MessageCircle, RefreshCw, Send, Settings2, UserRound } from 'lucide-react'
+import {
+  ChatApiError,
+  type ChatIdentity,
+  type ChatMessage,
+  type ChatRoomSummary,
+  type ChatSession,
+} from '@/lib/chat/types'
+import { resolveChatBackend, listChatBackends } from '@/lib/chat/registry'
+import {
+  DEFAULT_CHAT_CONFIG,
+  getVisitorId,
+  readChatConfig,
+  readSession,
+  resetChatAuthState,
+  writeChatConfig,
+  writeSession,
+  type ChatConfig,
+} from '@/lib/chat/storage'
+
+type Phase = 'loading' | 'login' | 'chat' | 'error'
+
+function errorText(err: unknown): string {
+  if (err instanceof ChatApiError) {
+    if (err.code === 'NETWORK') return '连不上服务器，检查后端地址或网络'
+    if (err.code === 'NOT_ROOM_MEMBER') return '你不在这个房间里'
+    if (err.code === 'NOT_FOUND') return '接口不存在（确认后端已部署 /api/v1 与 /oauth）'
+    return `${err.message}（${err.code}）`
+  }
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** 回调地址就是本页自身：去掉 query/hash，避免把 code 带进下一次授权 */
+function currentRedirectUri(): string {
+  const url = new URL(window.location.href)
+  url.search = ''
+  url.hash = ''
+  return url.toString()
+}
+
+export default function ChatApp() {
+  const [config, setConfig] = useState<ChatConfig>(() => readChatConfig())
+  const [session, setSession] = useState<ChatSession | null>(() => readSession())
+  const [rooms, setRooms] = useState<ChatRoomSummary[]>([])
+  const [roomId, setRoomId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [identity, setIdentity] = useState<ChatIdentity | null>(null)
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [showConfig, setShowConfig] = useState(false)
+  const [inviteCode, setInviteCode] = useState('')
+  const [nickname, setNickname] = useState('')
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const backend = useMemo(() => resolveChatBackend(config.backendId), [config.backendId])
+  const capabilities = backend.capabilities()
+
+  const needsBaseUrl = capabilities.requiresBaseUrl && !config.baseUrl.trim()
+
+  /** 登录成功后的统一入口：写 session、拉房间、进聊天 */
+  const enterChat = useCallback(
+    async (next: ChatSession) => {
+      writeSession(next)
+      setSession(next)
+      setIdentity(next.identity)
+      const list = await backend.listRooms(next)
+      setRooms(list)
+      const initial = next.identity.kind === 'guest' ? next.identity.roomId : list[0]?.id ?? null
+      setRoomId(initial)
+      setPhase('chat')
+    },
+    [backend],
+  )
+
+  // 启动：① 回调里的 code 先换 token ② 有 session 就验一次 /me ③ 否则去登录页
+  useEffect(() => {
+    let cancelled = false
+    const boot = async () => {
+      if (needsBaseUrl) {
+        setPhase('login')
+        return
+      }
+      const params = new URLSearchParams(window.location.search)
+      try {
+        if (params.get('code') || params.get('error')) {
+          const next = await backend.completeLogin(config.baseUrl, config.clientId, currentRedirectUri(), params)
+          window.history.replaceState(null, '', currentRedirectUri())
+          if (!cancelled) await enterChat(next)
+          return
+        }
+        const stored = readSession()
+        if (stored) {
+          try {
+            const me = await backend.me(stored)
+            if (!cancelled) await enterChat({ ...stored, identity: me })
+            return
+          } catch (err) {
+            if (err instanceof ChatApiError && err.code === 'AUTH_REQUIRED') resetChatAuthState()
+            throw err
+          }
+        }
+        if (!cancelled) setPhase('login')
+      } catch (err) {
+        if (!cancelled) {
+          setError(errorText(err))
+          setPhase('login')
+        }
+      }
+    }
+    void boot()
+    return () => {
+      cancelled = true
+    }
+    // 只随 baseUrl / clientId 变化重跑，避免刷新会话时反复换 token
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.baseUrl, config.clientId, config.backendId])
+
+  // 进房就拉第一页 + 订阅增量；切房或换 session 时重置
+  useEffect(() => {
+    if (phase !== 'chat' || !session || !roomId) return
+    let cancelled = false
+    let unsubscribe: (() => void) | null = null
+    setMessages([])
+
+    const load = async () => {
+      try {
+        const page = await backend.listMessages(session, { roomId, limit: 50 })
+        if (cancelled) return
+        setMessages(page.messages)
+        if (backend.subscribe) {
+          unsubscribe = backend.subscribe(session, { roomId, after: page.nextCursor, intervalMs: 4000 }, (delta) => {
+            setMessages((prev) => mergeMessages(prev, delta.messages))
+          })
+        }
+      } catch (err) {
+        if (!cancelled) setError(errorText(err))
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [phase, session, roomId, backend])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ block: 'end' })
+  }, [messages.length])
+
+  const handleStartLogin = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const redirectUri = currentRedirectUri()
+      const { authorizeUrl } = await backend.beginLogin(config.baseUrl, config.clientId, redirectUri)
+      window.location.href = authorizeUrl
+    } catch (err) {
+      setError(errorText(err))
+      setBusy(false)
+    }
+  }
+
+  const handleGuestJoin = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const visitorId = getVisitorId()
+      const next = await backend.guestLogin(config.baseUrl, config.clientId, {
+        inviteCode,
+        nickname: nickname.trim() || '访客',
+        visitorId,
+      })
+      await enterChat(next)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSend = async () => {
+    const content = draft.trim()
+    if (!session || !roomId || !content || sending) return
+    setSending(true)
+    setError(null)
+    setDraft('')
+    try {
+      const message = await backend.sendText(session, roomId, content)
+      setMessages((prev) => mergeMessages(prev, [message]))
+    } catch (err) {
+      setDraft(content)
+      setError(errorText(err))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    if (session) await backend.logout(session, config.clientId)
+    resetChatAuthState()
+    setSession(null)
+    setIdentity(null)
+    setMessages([])
+    setRooms([])
+    setRoomId(null)
+    setPhase('login')
+  }
+
+  return (
+    <div className="h-full flex flex-col bg-[#0b1020] text-white/90">
+      <div className="flex items-center gap-2 px-4 py-2 text-xs text-white/50 border-b border-white/10">
+        <MessageCircle className="w-4 h-4" />
+        <span>聊天</span>
+        {identity && (
+          <span className="ml-1 px-1.5 py-0.5 rounded bg-white/10 text-white/70">
+            {identity.kind === 'guest' ? `访客 · ${identity.nickname}` : identity.username}
+          </span>
+        )}
+        <span className="ml-auto flex items-center gap-1">
+          <button onClick={() => setShowConfig((v) => !v)} className="px-2 py-1 rounded hover:bg-white/10" title="后端设置">
+            <Settings2 className="w-4 h-4" />
+          </button>
+          {phase === 'chat' && (
+            <button onClick={() => void handleLogout()} className="px-2 py-1 rounded hover:bg-white/10" title="退出">
+              <LogOut className="w-4 h-4" />
+            </button>
+          )}
+        </span>
+      </div>
+
+      {showConfig && (
+        <ConfigPanel
+          config={config}
+          onChange={(next) => {
+            setConfig(next)
+            writeChatConfig(next)
+            resetChatAuthState()
+            setSession(null)
+            setPhase('login')
+          }}
+          onClose={() => setShowConfig(false)}
+        />
+      )}
+
+      {error && (
+        <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-rose-500/15 text-rose-200 text-xs break-words">{error}</div>
+      )}
+
+      {phase === 'loading' && <div className="flex-1 flex items-center justify-center text-white/40 text-sm">正在连接…</div>}
+
+      {phase === 'login' && (
+        <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4">
+          {needsBaseUrl ? (
+            <p className="text-sm text-white/60">先在设置里填后端地址（例如 https://chat.example.com），再登录或作为访客进房。</p>
+          ) : (
+            <>
+              <section className="space-y-2">
+                <h3 className="text-sm text-white/50">账号登录</h3>
+                <p className="text-xs text-white/40 leading-relaxed">
+                  跳到后端授权页登录，成功后自动带回本页。浏览器只保存 access / refresh token。
+                </p>
+                <button
+                  onClick={() => void handleStartLogin()}
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-sm disabled:opacity-50"
+                >
+                  去登录 <ArrowRight className="w-4 h-4" />
+                </button>
+              </section>
+
+              {capabilities.guestJoin && (
+                <section className="space-y-2 pt-4 border-t border-white/10">
+                  <h3 className="text-sm text-white/50">访客进房（不需要账号）</h3>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                      placeholder="邀请码"
+                      className="px-3 py-2 rounded-lg bg-white/10 text-sm w-40 outline-none placeholder:text-white/30"
+                    />
+                    <input
+                      value={nickname}
+                      onChange={(e) => setNickname(e.target.value)}
+                      placeholder="昵称（可留空）"
+                      maxLength={24}
+                      className="px-3 py-2 rounded-lg bg-white/10 text-sm w-40 outline-none placeholder:text-white/30"
+                    />
+                    <button
+                      onClick={() => void handleGuestJoin()}
+                      disabled={busy || !inviteCode.trim()}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-white/10 text-sm hover:bg-white/15 disabled:opacity-40"
+                    >
+                      <UserRound className="w-4 h-4" /> 进入
+                    </button>
+                  </div>
+                  <p className="text-xs text-white/35">访客身份 12 小时有效，不需要密码；换房请重新输入该房邀请码。</p>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {phase === 'chat' && (
+        <>
+          {rooms.length > 1 && (
+            <div className="px-4 py-2 flex gap-2 overflow-x-auto border-b border-white/10 shrink-0">
+              {rooms.map((room) => (
+                <button
+                  key={room.id}
+                  onClick={() => setRoomId(room.id)}
+                  className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap ${
+                    roomId === room.id ? 'bg-sky-500/25 text-sky-200' : 'bg-white/5 text-white/50 hover:bg-white/10'
+                  }`}
+                >
+                  {room.name}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+            {messages.length === 0 && <div className="text-center text-white/30 text-sm py-10">还没有消息，说点什么吧</div>}
+            {messages.map((m) => {
+              const mine = identity
+                ? identity.kind === 'guest'
+                  ? m.sender.id === identity.participantId
+                  : m.sender.id === identity.id
+                : false
+              return (
+                <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+                  <div className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${mine ? 'bg-sky-500/25' : 'bg-white/8'}`}>
+                    {!mine && <div className="text-[11px] text-white/45 mb-0.5">{m.sender.name}</div>}
+                    <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                    <div className="text-[10px] text-white/30 mt-1 text-right">{formatTime(m.createdAt)}</div>
+                  </div>
+                </div>
+              )
+            })}
+            <div ref={bottomRef} />
+          </div>
+
+          <div className="shrink-0 px-3 py-3 border-t border-white/10 flex items-end gap-2">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void handleSend()
+                }
+              }}
+              rows={1}
+              maxLength={4000}
+              placeholder="输入消息，Enter 发送"
+              className="flex-1 max-h-32 resize-none px-3 py-2 rounded-xl bg-white/10 text-sm outline-none placeholder:text-white/30"
+            />
+            <button
+              onClick={() => void handleSend()}
+              disabled={sending || !draft.trim()}
+              className="w-9 h-9 rounded-xl bg-sky-500/80 hover:bg-sky-500 flex items-center justify-center disabled:opacity-40"
+              title="发送"
+            >
+              {sending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function ConfigPanel({
+  config,
+  onChange,
+  onClose,
+}: {
+  config: ChatConfig
+  onChange: (next: ChatConfig) => void
+  onClose: () => void
+}) {
+  return (
+    <div className="mx-4 mt-3 rounded-xl bg-white/5 p-3 space-y-2 text-xs shrink-0">
+      <div className="flex items-center gap-2">
+        <span className="text-white/50">后端</span>
+        <select
+          value={config.backendId}
+          onChange={(e) => onChange({ ...config, backendId: e.target.value })}
+          className="bg-white/10 rounded px-2 py-1 outline-none"
+        >
+          {listChatBackends().map((b) => (
+            <option key={b.id} value={b.id} className="bg-[#0b1020]">
+              {b.label}
+            </option>
+          ))}
+        </select>
+        <button onClick={onClose} className="ml-auto px-2 py-1 rounded hover:bg-white/10 text-white/50">
+          收起
+        </button>
+      </div>
+      <label className="flex items-center gap-2">
+        <span className="text-white/50 w-14 shrink-0">地址</span>
+        <input
+          value={config.baseUrl}
+          onChange={(e) => onChange({ ...config, baseUrl: e.target.value.trim() })}
+          placeholder="https://chat.example.com"
+          className="flex-1 bg-white/10 rounded px-2 py-1 outline-none placeholder:text-white/30"
+        />
+      </label>
+      <label className="flex items-center gap-2">
+        <span className="text-white/50 w-14 shrink-0">client_id</span>
+        <input
+          value={config.clientId}
+          onChange={(e) => onChange({ ...config, clientId: e.target.value.trim() })}
+          placeholder={DEFAULT_CHAT_CONFIG.clientId}
+          className="flex-1 bg-white/10 rounded px-2 py-1 outline-none placeholder:text-white/30"
+        />
+      </label>
+      <p className="text-white/35 leading-relaxed">换后端只会清掉本机会话与 PKCE 草稿，不会动书签与布局。</p>
+    </div>
+  )
+}
+
+/** 按 id 去重并保持时间顺序：轮询返回的增量可能和本地刚发出的那条重叠 */
+function mergeMessages(prev: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
+  if (next.length === 0) return prev
+  const seen = new Set(prev.map((m) => m.id))
+  const merged = [...prev]
+  for (const m of next) {
+    if (seen.has(m.id)) continue
+    seen.add(m.id)
+    merged.push(m)
+  }
+  merged.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+  return merged
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+

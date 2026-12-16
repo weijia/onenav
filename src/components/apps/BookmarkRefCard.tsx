@@ -4,7 +4,7 @@ import type { AppLayoutItem, DisplayBookmark } from '@/types'
 
 interface BookmarkRefCardProps {
   item: AppLayoutItem
-  /** 引用的书签当前是否还存在；不存在时卡片置灰并可一键清理 */
+  /** 引用的书签当前是否还存在；不存在时卡片置灰、点不动（移除入口在「整理」模式的 ⋯ 菜单） */
   bookmark?: DisplayBookmark
   iconSize: number
   borderRadius: number
@@ -15,7 +15,8 @@ interface BookmarkRefCardProps {
  * 分组里的一张「书签卡片」。
  *
  * 这是**引用**，不是副本：卡片只记 url，标题与图标都从当前书签数据里取，
- * 书签改名或换图标后这里自动跟随；书签被删了也不会崩，只是显示为失效并提示清理。
+ * 书签改名或换图标后这里自动跟随；书签被删了也不会崩，只是显示为失效——
+ * 真正移除要走「整理」模式里的 ⋯ 菜单（这张卡本身是禁用态）。
  *
  * 元素不用 `<a href>`：安卓对链接有原生长按契约（按住弹「打开链接」菜单并取消触摸序列），
  * 长按拖拽刚抬起来就被系统抢走，表现就是组里的书签「拖不动」。改成 `<button>` +
@@ -52,7 +53,7 @@ export default function BookmarkRefCard({ item, bookmark, iconSize, borderRadius
           color: 'inherit',
         } as React.CSSProperties
       }
-      title={missing ? `书签已不存在：${url}（可移除这张卡片）` : `${title}\n${url}`}
+      title={missing ? `书签已不存在：${url}（可在整理模式移除这张卡片）` : `${title}\n${url}`}
     >
       <div
         className={`relative overflow-hidden transition-transform duration-200 flex items-center justify-center ${

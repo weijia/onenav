@@ -15,6 +15,7 @@ import {
   addItemToGroup,
   createEmptyAppLayout,
   groupedAppIds,
+  isBookmarkRefVisible,
   itemKey,
   mergeAppLayouts,
   moveGroup,
@@ -30,6 +31,7 @@ import {
   setLooseOrder,
   toggleLooseCollapsed,
 } from './app-layout'
+import type { AppLayoutItem } from '@/types'
 
 const APPS = ['calendar', 'bookkeeping', 'note-editor']
 
@@ -274,5 +276,91 @@ describe('清理与多端合并', () => {
     a = addItemToGroup(a, 'g1', { kind: 'app', id: 'calendar' })
     const merged = mergeAppLayouts([a])
     expect(mergeAppLayouts([merged])).toEqual(merged)
+  })
+})
+
+describe('失效引用：prune 保留外链 + 显示判定四态', () => {
+  const bookmarkItem = (url: string, extra: Partial<AppLayoutItem> = {}): AppLayoutItem => ({
+    kind: 'bookmark',
+    id: url,
+    url,
+    order: 0,
+    ...extra,
+  })
+
+  it('pruneLayout 保留 external 条目，即使 url 不在有效集合里', () => {
+    let layout = addGroup(createEmptyAppLayout(), 'A')
+    layout = addItemToGroup(layout, 'g1', bookmarkItem('https://fav.example/x'))
+    layout = addItemToGroup(layout, 'g1', { kind: 'bookmark', id: 'https://gone.com', url: 'https://gone.com' })
+    // 让 external 条目带上标记（addItemToGroup 会重建条目，这里直接改）
+    layout.groups[0].items[0].external = true
+
+    const pruned = pruneLayout(layout, [], ['https://alive.com'])
+    expect(pruned.groups[0].items.map((item) => item.url)).toEqual(['https://fav.example/x'])
+    expect(pruned.groups[0].items[0].order).toBe(0)
+  })
+
+  it('pruneLayout 移除普通失效书签后 order 连续', () => {
+    let layout = addGroup(createEmptyAppLayout(), 'A')
+    layout = addItemToGroup(layout, 'g1', { kind: 'app', id: 'calendar' })
+    layout = addItemToGroup(layout, 'g1', { kind: 'bookmark', id: 'https://gone.com', url: 'https://gone.com' })
+    layout = addItemToGroup(layout, 'g1', { kind: 'app', id: 'note-editor' })
+
+    const pruned = pruneLayout(layout, ['calendar', 'note-editor'], [])
+    expect(pruned.groups[0].items.map((item) => item.id)).toEqual(['calendar', 'note-editor'])
+    expect(pruned.groups[0].items.map((item) => item.order)).toEqual([0, 1])
+  })
+
+  it('resolveSections 不传判定时行为不变（回归保护）', () => {
+    let layout = addGroup(createEmptyAppLayout(), 'A')
+    layout = addItemToGroup(layout, 'g1', { kind: 'bookmark', id: 'https://gone.com', url: 'https://gone.com' })
+    const sections = resolveSections(layout, APPS)
+    expect(sections.groups[0].bookmarks).toHaveLength(1)
+  })
+
+  it('resolveSections 传入判定后，隐藏的条目从 entries/bookmarks 里消失，组顺序不变', () => {
+    let layout = addGroup(createEmptyAppLayout(), 'A')
+    layout = addGroup(layout, 'B')
+    layout = addItemToGroup(layout, 'g1', { kind: 'bookmark', id: 'https://gone.com', url: 'https://gone.com' })
+    layout = addItemToGroup(layout, 'g1', { kind: 'app', id: 'calendar' })
+
+    const sections = resolveSections(layout, APPS, undefined, (item) => item.id !== 'https://gone.com')
+    expect(sections.groups.map((group) => group.id)).toEqual(['g1', 'g2'])
+    expect(sections.groups[0].entries.map((item) => item.id)).toEqual(['calendar'])
+    expect(sections.groups[0].bookmarks).toHaveLength(0)
+  })
+
+  it('判定函数只作用于书签，应用仍由 isAppAvailable 决定', () => {
+    let layout = addGroup(createEmptyAppLayout(), 'A')
+    layout = addItemToGroup(layout, 'g1', { kind: 'app', id: 'calendar' })
+    const sections = resolveSections(layout, APPS, (id) => id !== 'calendar', () => true)
+    expect(sections.groups[0].entries).toHaveLength(0)
+  })
+
+  it('isBookmarkRefVisible：外链永远可见', () => {
+    const state = { known: new Set<string>(), deleted: new Set<string>(), loaded: true }
+    expect(isBookmarkRefVisible(bookmarkItem('https://fav.example/x', { external: true }), state)).toBe(true)
+  })
+
+  it('isBookmarkRefVisible：软删除命中即隐藏', () => {
+    const url = 'https://gone.com'
+    const state = { known: new Set<string>(), deleted: new Set([url]), loaded: true }
+    expect(isBookmarkRefVisible(bookmarkItem(url), state)).toBe(false)
+  })
+
+  it('isBookmarkRefVisible：本地库命中即可见', () => {
+    const url = 'https://alive.com'
+    const state = { known: new Set([url]), deleted: new Set<string>(), loaded: true }
+    expect(isBookmarkRefVisible(bookmarkItem(url), state)).toBe(true)
+  })
+
+  it('isBookmarkRefVisible：本地库缺失但还没加载成功 → 可见（防误删）', () => {
+    const state = { known: new Set<string>(), deleted: new Set<string>(), loaded: false }
+    expect(isBookmarkRefVisible(bookmarkItem('https://unknown.com'), state)).toBe(true)
+  })
+
+  it('isBookmarkRefVisible：本地库缺失且已加载成功 → 不可见', () => {
+    const state = { known: new Set<string>(), deleted: new Set<string>(), loaded: true }
+    expect(isBookmarkRefVisible(bookmarkItem('https://unknown.com'), state)).toBe(false)
   })
 })

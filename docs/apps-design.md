@@ -139,7 +139,20 @@ export function isAppVisible(meta: AppMeta, apps?: Record<string, { hidden: bool
 - **兼容**：`layout` 缺失或为空 → 全部应用落在「可用应用」，页面保持旧的平铺「应用」区，老用户升级零感知；只有用户建了分组才切成两段式。
 - **同步语义**：布局与其他配置字段一样是 last-write-wins（不并集合并）——若对 layout 取并集，删除分组就会在多端之间「复活」。想避免覆盖冲突，就在改动后立即 `saveToAllSources`。
 - **写入保护**：`saveAppConfigToPouch` 是整体覆盖写文档，所以 `apps`/`layout` 在调用方没带时会回退到旧文档的值，避免「只改固定书签」这类局部保存把分组抹掉；`MainPage` 从 WebDAV 拉配置时，若对方 `config.json` 没有 `layout`（旧版本），保留本地布局。
-- 测试：`src/lib/app-layout.test.ts`（24 例）覆盖迁移、单置位、出组/删组、书签去重、组内排序、隐藏应用过滤、折叠状态往返、`pruneLayout`、多端合并幂等。
+- 测试：`src/lib/app-layout.test.ts`（34 例）覆盖迁移、单置位、出组/删组、书签去重、组内排序、隐藏应用过滤、折叠状态往返、`pruneLayout`、多端合并幂等，以及失效引用的四态判定。
+
+### 6.1.1 失效引用的生命周期：显示过滤 vs 落盘清理
+
+> 2026-12 补。需求：书签删掉后，分组里那张「点不动的灰卡」不会自己消失，只能进整理模式手动删（task-008 遗留）。
+
+**两层，职责不同：看得见的（渲染）随时可逆，写得进去的（落盘）必须用户点头。**
+
+- 判定函数 `isBookmarkRefVisible(item, state)`（`src/lib/app-layout.ts`），顺序固定：① `external === true` → 显示；② 本地库命中 → 显示；③ 软删除集合命中 → 隐藏；④ 其余**只有**本机完成过一次成功加载后才隐藏。
+- 「加载成功」指 `loadBookmarksFromPouchDB()` 返回非空 store（`MainPage` 的 `bookmarksLoaded` state，所有加载点成功后置 true、失败路径不置 true）。**首屏没读完 / PouchDB 读失败 / 同步没跟上时，一张卡片都不隐藏**——宁可多留一张灰卡，也不要出现「刷新一下分组空了」。
+- 渲染：`resolveSections(layout, appIds, isAppAvailable?, isBookmarkVisible?)`（第 4 参缺省不动老行为）。整理模式下传恒真判定，让失效卡片照样可见（带失效样式 + 提示），因为用户需要知道「这里原本有一张卡」。
+- 落盘：设置页「应用」区块的「清理失效引用（N）」按钮（N=0 禁用）→ 先把当前布局写进本机 `localStorage['onenav:layoutBackup']`（含 `at`，**不进同步**）→ `pruneLayout(layout, appIds, 有效书签 url)` → `persistLayout` 落盘并 fan-out。`pruneLayout` 内部自己豁免 `external` 条目，不依赖调用方塞 url。
+- 撤销：同一区块「撤销上次清理」→ 读本机备份 → `persistLayout` → 清备份。备份坏数据或读不到时一律禁用撤销，不恢复出坏布局。
+- **多设备注意**：布局是 last-write-wins。A 设备清理后落盘，B 设备拿到的是 A 的布局，那张引用卡在 B 上也永久消失（删除标记没同步过来时更明显）。所以清理必须手动触发 + 必须有备份；跨设备时先确认各端都已同步。
 
 
 
@@ -209,3 +222,38 @@ export function isAppVisible(meta: AppMeta, apps?: Record<string, { hidden: bool
 - **主 bundle 不含应用代码**（已用构建产物验证）：`dist/index.html` 仅引用 `main-*.js`；`main-*.js` 中不含记账应用代码；记账代码只存在于独立 chunk `dist/assets/app-bookkeeping-*.js`，对应独立页面 `dist/apps/bookkeeping/index.html`。
 - **已知细微权衡（PWA 预缓存）**：`vite-plugin-pwa` 的 `injectManifest` 会把所有构建产物（含 `apps/**`）预缓存，因此 Service Worker 在首页加载后会在**后台**把各应用 chunk 也下载下来（用于离线）。这不会阻塞/拖慢首页首屏，但与该应用 chunk 不会在首页主线程执行的事实并存。若希望连后台预取都避免，可在 PWA 配置加 `globIgnores: ['**/apps/**']`（代价是应用页不再离线可用），按需开启。
 - 运行期验证建议：本地 `npm run dev`，确认常用页出现"记账"卡片 → 点击进入 `apps/bookkeeping/index.html`（地址栏变为该独立页面）→ 添加一笔 → 刷新仍停留在该应用页、数据仍在；设置"应用"里关掉记账 → 首页卡片消失；配置 WebDAV/RemoteStorage 后多设备检查隐藏配置与记账数据是否同步。
+
+## 12. 聊天应用：后端可切换的最小适配层（task-019）
+
+聊天应用不把 HTTP 细节写进页面，而是先定义一层 `ChatBackend`，页面只认接口。换后端（自建、Matrix、
+Supabase 直连）只需新增一个适配器文件 + 在 `registry.ts` 注册一行，页面与存储格式都不用动。
+
+```
+src/lib/chat/
+  types.ts                 # ChatBackend / ChatSession / ChatMessage / ChatCapabilities / ChatApiError
+  pkce.ts                  # verifier / challenge / state（Web Crypto，无依赖）
+  storage.ts               # 4 个 localStorage 键 + 访客 visitorId
+  registry.ts              # CHAT_BACKENDS：id → 适配器，resolveChatBackend 兜底默认
+  backends/guest-chat-oidc.ts   # 首个适配器：guest-chat-platform 的 /oauth + /api/v1
+  chat-api.test.ts         # 适配器契约测试（11 例，fetch 打桩，不联网）
+src/components/apps/ChatApp.tsx
+apps/chat/{index.html,entry.tsx}
+```
+
+**能力位驱动 UI**：`ChatCapabilities` 里的 `login / guestJoin / requiresBaseUrl / realtime / media /
+deleteMessage` 决定页面显示哪些入口。新后端没有访客进房，就只是不渲染访客那块，不需要改页面逻辑。
+
+**会话只存本机**：`onenav-chat:session`（`backendId/baseUrl/identity/accessToken/refreshToken/expiresAt/
+scopes`）与 `onenav-chat:pkce`（授权码草稿）都是 localStorage，**不进 PouchDB、不参与跨设备同步** ——
+token 不该跟着配置文件漫游。切后端只清这两项，书签与布局不受影响。
+
+**三个不那么显然的约定**：
+
+1. 访客 session 带 `inviteCode`：访客没有 refresh_token，续期只能「同 visitorId + 同邀请码」重换，
+   所以邀请码要跟着 session 存；否则刷新一次就续不上。
+2. 401 只自动 refresh 一次，第二次仍 401 就抛 `AUTH_REQUIRED` 让页面回登录页，避免死循环重试。
+3. 增量轮询按 id 去重再按 `createdAt` 排序：自己刚发出的消息会被服务端再返回一遍，不去重会闪两次。
+
+**轮询而非 WebSocket**：`subscribe` 用 `setInterval` + 「同时只有一个请求在飞」+ `document.hidden`
+时跳过，回到前台立刻补拉一次。这样 4 秒一轮也不会在弱网下堆请求。
+

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CalendarDays, Castle, Compass, Flag, FolderTree, NotebookPen, Server, UtensilsCrossed, Wallet } from 'lucide-react'
+import { CalendarDays, Castle, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Server, UtensilsCrossed, Wallet } from 'lucide-react'
 
 /**
  * 内置小应用的轻量元信息。
@@ -100,6 +100,22 @@ export const APP_MANIFEST: AppMeta[] = [
     accent: 'from-rose-500 to-purple-600',
     description: '导入地图 JSON 的塔防小游戏',
     entry: 'apps/tower-defense/index.html',
+  },
+  {
+    id: 'aquarium',
+    name: '赛博鱼缸',
+    icon: Fish,
+    accent: 'from-cyan-500 to-blue-600',
+    description: '全屏观赏 · 点击喂鱼 · 屏幕常亮',
+    entry: 'apps/aquarium/index.html',
+  },
+  {
+    id: 'chat',
+    name: '聊天',
+    icon: MessagesSquare,
+    accent: 'from-sky-500 to-indigo-600',
+    description: '账号登录 / 访客进房 · 实时收发',
+    entry: 'apps/chat/index.html',
   },
 ]
 

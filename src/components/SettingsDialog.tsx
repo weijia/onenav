@@ -116,6 +116,13 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void
   config: AppConfig
   onConfigSave: (config: AppConfig) => void
+  /** 组内指向已删除书签的卡片数量（0 时「清理失效引用」禁用） */
+  layoutInvalidCount?: number
+  /** 清理失效引用：由 MainPage 负责备份 + prune + 落盘 */
+  onCleanupLayout?: () => void
+  /** 本机上次清理的备份时间戳；null 表示没有可撤销的清理 */
+  layoutBackupAt?: number | null
+  onUndoLayoutCleanup?: () => void
 }
 
 type SettingsTab = 'tags' | 'display' | 'background' | 'widgets' | 'apps' | 'webdav' | 'remotestorage' | 'favorites'
@@ -156,7 +163,16 @@ const ICON_NAMES = [
   'Github', 'Gitlab', 'Twitter', 'Youtube', 'Twitch',
 ]
 
-export default function SettingsDialog({ open, onOpenChange, config, onConfigSave }: SettingsDialogProps) {
+export default function SettingsDialog({
+  open,
+  onOpenChange,
+  config,
+  onConfigSave,
+  layoutInvalidCount = 0,
+  onCleanupLayout,
+  layoutBackupAt = null,
+  onUndoLayoutCleanup,
+}: SettingsDialogProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('tags')
   const [localConfig, setLocalConfig] = useState<AppConfig>(config)
   const [saving, setSaving] = useState(false)
@@ -706,6 +722,41 @@ export default function SettingsDialog({ open, onOpenChange, config, onConfigSav
                   </div>
                 )
               })}
+
+              <div className="border-t border-white/10 pt-3 space-y-2">
+                <p className="text-sm text-white/80">应用布局 · 失效引用</p>
+                <p className="text-xs text-white/40">
+                  书签被删掉后，分组里的卡片会先隐藏但不落盘；这里才真正清理。
+                  清理前会把旧布局备份到本机（不随配置同步），可以撤销。
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => onCleanupLayout?.()}
+                    disabled={layoutInvalidCount === 0 || !onCleanupLayout}
+                    className="bg-white/10 hover:bg-white/20 text-white border border-white/20"
+                  >
+                    清理失效引用（{layoutInvalidCount}）
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => onUndoLayoutCleanup?.()}
+                    disabled={!layoutBackupAt || !onUndoLayoutCleanup}
+                    className="text-white/70 hover:text-white hover:bg-white/10"
+                  >
+                    撤销上次清理
+                  </Button>
+                </div>
+                {layoutBackupAt ? (
+                  <p className="text-xs text-white/40">
+                    备份时间：{new Date(layoutBackupAt).toLocaleString()}
+                  </p>
+                ) : null}
+                {layoutInvalidCount === 0 ? (
+                  <p className="text-xs text-white/40">当前没有失效引用，无需清理。</p>
+                ) : null}
+              </div>
             </div>
           )}
 
