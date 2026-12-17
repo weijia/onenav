@@ -31,6 +31,10 @@ export interface ChatRoomSummary {
   createdAt?: string
   lastMessageAt?: string
   isActive?: boolean
+  /** 锁房：locked 时只能读历史，发消息会被服务端拒绝（ROOM_LOCKED） */
+  status?: 'active' | 'locked'
+  /** 锁定时间（ISO）；未锁定时为空 */
+  lockedAt?: string | null
 }
 
 export interface ChatMessageSender {
@@ -87,6 +91,8 @@ export interface ChatCapabilities {
   realtime: 'none' | 'poll' | 'sse'
   media: boolean
   deleteMessage: boolean
+  /** 是否支持房主/管理员锁房（后端有 /rooms/:id/lock|unlock 才置 true） */
+  canLock: boolean
 }
 
 export interface GuestJoinInput {
@@ -128,6 +134,9 @@ export interface ChatBackend {
   listRooms(session: ChatSession): Promise<ChatRoomSummary[]>
   listMessages(session: ChatSession, query: ListMessagesQuery): Promise<ChatMessagePage>
   sendText(session: ChatSession, roomId: string, content: string): Promise<ChatMessage>
+
+  /** 锁房 / 解锁；后端不支持时不要实现（`capabilities().canLock === false`） */
+  setRoomLock?(session: ChatSession, roomId: string, locked: boolean): Promise<ChatRoomSummary>
 
   subscribe?(session: ChatSession, options: SubscribeOptions, onPage: (page: ChatMessagePage) => void): () => void
 }

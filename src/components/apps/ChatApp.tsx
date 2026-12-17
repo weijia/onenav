@@ -45,6 +45,7 @@ export default function ChatApp() {
   const [rooms, setRooms] = useState<ChatRoomSummary[]>([])
   const [roomId, setRoomId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [lockBusy, setLockBusy] = useState(false)
   const [identity, setIdentity] = useState<ChatIdentity | null>(null)
   const [phase, setPhase] = useState<Phase>('loading')
   const [busy, setBusy] = useState(false)
@@ -183,7 +184,9 @@ export default function ChatApp() {
 
   const handleSend = async () => {
     const content = draft.trim()
-    if (!session || !roomId || !content || sending) return
+    const room = rooms.find((r) => r.id === roomId)
+    // 锁房时前端也拦一层；真正的判定在服务端（ROOM_LOCKED 403）
+    if (!session || !roomId || !content || sending || room?.status === 'locked') return
     setSending(true)
     setError(null)
     setDraft('')
@@ -193,8 +196,30 @@ export default function ChatApp() {
     } catch (err) {
       setDraft(content)
       setError(errorText(err))
+      // 别人刚锁的房：把本地状态同步成 locked，避免继续白试
+      if (err instanceof ChatApiError && err.code === 'ROOM_LOCKED') {
+        setRooms((prev) => prev.map((r) => (r.id === roomId ? { ...r, status: 'locked' } : r)))
+      }
     } finally {
       setSending(false)
+    }
+  }
+
+  const activeRoom = rooms.find((r) => r.id === roomId) ?? null
+  const roomLocked = activeRoom?.status === 'locked'
+  const canLock = Boolean(identity?.kind === 'user' && backend.capabilities().canLock && backend.setRoomLock)
+
+  const handleToggleLock = async () => {
+    if (!session || !roomId || !backend.setRoomLock) return
+    setLockBusy(true)
+    setError(null)
+    try {
+      const updated = await backend.setRoomLock(session, roomId, !roomLocked)
+      setRooms((prev) => prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r)))
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setLockBusy(false)
     }
   }
 
@@ -219,7 +244,20 @@ export default function ChatApp() {
             {identity.kind === 'guest' ? `访客 · ${identity.nickname}` : identity.username}
           </span>
         )}
+        {phase === 'chat' && roomLocked && (
+          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200/90">已锁定</span>
+        )}
         <span className="ml-auto flex items-center gap-1">
+          {phase === 'chat' && canLock && (
+            <button
+              onClick={() => void handleToggleLock()}
+              disabled={lockBusy}
+              className="px-2 py-1 rounded hover:bg-white/10 disabled:opacity-40"
+              title={roomLocked ? '解锁房间（恢复收发）' : '锁定房间（停止收发，历史可读）'}
+            >
+              {lockBusy ? '…' : roomLocked ? '解锁' : '锁定'}
+            </button>
+          )}
           <button onClick={() => setShowConfig((v) => !v)} className="px-2 py-1 rounded hover:bg-white/10" title="后端设置">
             <Settings2 className="w-4 h-4" />
           </button>
@@ -343,10 +381,17 @@ export default function ChatApp() {
             <div ref={bottomRef} />
           </div>
 
+          {roomLocked && (
+            <div className="shrink-0 px-4 py-2 text-xs text-amber-200/80 bg-amber-500/10 border-t border-amber-400/15">
+              房间已锁定，暂停收发新消息；历史仍可读
+            </div>
+          )}
+
           <div className="shrink-0 px-3 py-3 border-t border-white/10 flex items-end gap-2">
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              disabled={roomLocked}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault()
@@ -355,12 +400,12 @@ export default function ChatApp() {
               }}
               rows={1}
               maxLength={4000}
-              placeholder="输入消息，Enter 发送"
-              className="flex-1 max-h-32 resize-none px-3 py-2 rounded-xl bg-white/10 text-sm outline-none placeholder:text-white/30"
+              placeholder={roomLocked ? '房间已锁定，暂时不能发言' : '输入消息，Enter 发送'}
+              className="flex-1 max-h-32 resize-none px-3 py-2 rounded-xl bg-white/10 text-sm outline-none placeholder:text-white/30 disabled:opacity-50"
             />
             <button
               onClick={() => void handleSend()}
-              disabled={sending || !draft.trim()}
+              disabled={sending || roomLocked || !draft.trim()}
               className="w-9 h-9 rounded-xl bg-sky-500/80 hover:bg-sky-500 flex items-center justify-center disabled:opacity-40"
               title="发送"
             >

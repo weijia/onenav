@@ -257,6 +257,15 @@ token 不该跟着配置文件漫游。切后端只清这两项，书签与布�
 **轮询而非 WebSocket**：`subscribe` 用 `setInterval` + 「同时只有一个请求在飞」+ `document.hidden`
 时跳过，回到前台立刻补拉一次。这样 4 秒一轮也不会在弱网下堆请求。
 
+**锁房（task-020 新增）**：`ChatRoomSummary` 增 `status`（`active` / `locked`）与 `lockedAt`，
+`ChatCapabilities` 增 `canLock`，适配器实现可选方法 `setRoomLock(session, roomId, locked)`。
+服务端在 `POST /api/v1/rooms/:id/messages` 返回 `ROOM_LOCKED`（403），页面做三件事：顶部「已锁定」徽标、
+输入框禁用 + 一条「暂停收发、历史仍可读」提示、以及在 `handleSend` 收到 `ROOM_LOCKED` 时把本地房间状态
+同步成 `locked`（别人刚锁的房不用白试第二次）。
+
+锁定/解锁按钮只在「登录用户 + 后端声明 `canLock`」时渲染 —— 这只是省事，权限在服务端：房主或本房
+`role='admin'` 的成员才能改，访客与非管理员点了也是 403（`NOT_ROOM_ADMIN` / `FORBIDDEN`）。
+
 ## 13. 赛博鱼缸的防烧屏约定（task-018 收尾）
 
 OLED 长期亮同一个像素会留影，鱼缸是"可能被挂几小时"的应用，所以防烧屏按两层做：

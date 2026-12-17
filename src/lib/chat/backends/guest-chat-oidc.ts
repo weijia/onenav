@@ -68,6 +68,7 @@ const CAPABILITIES: ChatCapabilities = {
   realtime: 'poll',
   media: false,
   deleteMessage: false,
+  canLock: true,
 }
 
 interface TokenResponse {
