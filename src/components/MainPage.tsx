@@ -10,6 +10,7 @@ import { deleteBookmarkFromEdit, getDeletedBookmarkUrls, getPouchDB, listBookmar
 import { loadFromRemoteStorage } from '@/lib/remotestorage-load'
 import { syncToRemoteStorage } from '@/lib/remotestorage-sync'
 import { loadGiteeFavorites } from '@/lib/gitee-favorites'
+import { driftTransform, nextDriftDelay, pickDriftOffset } from '@/lib/burn-in-drift'
 
 import Sidebar from '@/components/Sidebar'
 import BookmarkGrid from '@/components/BookmarkGrid'
@@ -107,7 +108,42 @@ function safeHostname(url: string): string {
   }
 }
 
+/**
+ * 站内固定悬浮元素的慢速防烧屏漂移（60–120 秒换一次位置，±1–2px）。
+ *
+ * 手机常亮挂机时这些 `fixed bottom-*` 的胶囊会连续几小时钉在同一批像素上；平移幅度小到看不出在动，
+ * 但足以避免 OLED 留影。`prefers-reduced-motion` 用户与后台标签页完全不漂。
+ */
+function useBurnInDrift(): string {
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    let timer: number | undefined
+    let disposed = false
+
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (disposed) return
+        if (!document.hidden) setOffset(pickDriftOffset())
+        schedule()
+      }, nextDriftDelay())
+    }
+    schedule()
+
+    return () => {
+      disposed = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [])
+
+  return driftTransform(offset)
+}
+
 export default function MainPage() {
+  // 所有固定悬浮胶囊共用一份漂移，避免同屏多个提示各漂各的
+  const drift = useBurnInDrift()
   const [webdavConfig, setWebdavConfig] = useState<WebDAVConfig | null>(null)
   const [appConfig, setAppConfig] = useState<AppConfig>(getDefaultAppConfig())
   const [bookmarks, setBookmarks] = useState<DisplayBookmark[]>([])
@@ -912,7 +948,7 @@ export default function MainPage() {
         </div>
         {/* 浮动加载状态 - 页面加载时也可见 */}
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50">
-          <span className="rounded-full border border-blue-300/20 bg-blue-400/15 px-3 py-1.5 text-xs text-blue-100 backdrop-blur-sm shadow-lg animate-pulse">
+          <span style={{ transform: drift }} className="rounded-full border border-blue-300/20 bg-blue-400/15 px-3 py-1.5 text-xs text-blue-100 backdrop-blur-sm shadow-lg animate-pulse">
             加载中...
           </span>
         </div>
@@ -1155,7 +1191,7 @@ export default function MainPage() {
       {/* 浮动收藏加载进度 */}
       {favProgress && favProgress.phase !== 'done' && (
         <div className="fixed bottom-14 left-1/2 -translate-x-1/2 z-50 transition-all duration-300">
-          <div className="rounded-full border border-cyan-300/20 bg-cyan-400/15 px-4 py-2 text-xs text-cyan-100 backdrop-blur-sm shadow-lg flex items-center gap-2">
+          <div style={{ transform: drift }} className="rounded-full border border-cyan-300/20 bg-cyan-400/15 px-4 py-2 text-xs text-cyan-100 backdrop-blur-sm shadow-lg flex items-center gap-2">
             <Loader2 className="w-3 h-3 animate-spin" />
             <span>{favProgress.message || '正在加载收藏书签...'}</span>
             {favProgress.totalMonths != null && favProgress.processedMonths != null && favProgress.totalMonths > 0 && (
@@ -1169,7 +1205,7 @@ export default function MainPage() {
       )}
       {favProgress && favProgress.phase === 'done' && (
         <div className="fixed bottom-14 left-1/2 -translate-x-1/2 z-50 transition-all duration-300">
-          <div className="rounded-full border border-green-300/20 bg-green-400/15 px-4 py-2 text-xs text-green-100 backdrop-blur-sm shadow-lg flex items-center gap-2">
+          <div style={{ transform: drift }} className="rounded-full border border-green-300/20 bg-green-400/15 px-4 py-2 text-xs text-green-100 backdrop-blur-sm shadow-lg flex items-center gap-2">
             <span>{favProgress.message}</span>
           </div>
         </div>
@@ -1177,7 +1213,7 @@ export default function MainPage() {
       {/* 浮动同步状态 - 始终可见 */}
       {syncStatusLabel && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 transition-all duration-300">
-          <span className={`rounded-full border px-3 py-1.5 text-xs backdrop-blur-sm shadow-lg ${syncStatusClass}`}>
+          <span style={{ transform: drift }} className={`rounded-full border px-3 py-1.5 text-xs backdrop-blur-sm shadow-lg ${syncStatusClass}`}>
             {syncStatusLabel}
           </span>
         </div>
