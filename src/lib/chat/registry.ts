@@ -7,12 +7,13 @@ import { guestChatRpcBackend } from './backends/guest-chat-rpc'
 import type { ChatBackend } from './types'
 
 export const CHAT_BACKENDS: Record<string, ChatBackend> = {
-  [guestChatRpcBackend.id]: guestChatRpcBackend,
-  // 旧适配器指向 /oauth/* 与 /api/v1/*，线上没有部署，只留作对照与回退
+  // 默认：自建 Go 后端（仓库 github.com/weijia/onenav-chat），契约见 task-019 api-spec.md
   [guestChatOidcBackend.id]: guestChatOidcBackend,
+  // 备选：直连 guest-chat-platform 的 Supabase RPC（保留作回退，切过去要把 baseUrl 改成 Supabase 项目地址）
+  [guestChatRpcBackend.id]: guestChatRpcBackend,
 }
 
-export const DEFAULT_CHAT_BACKEND_ID = guestChatRpcBackend.id
+export const DEFAULT_CHAT_BACKEND_ID = guestChatOidcBackend.id
 
 export function getChatBackend(id: string): ChatBackend | undefined {
   return CHAT_BACKENDS[id]

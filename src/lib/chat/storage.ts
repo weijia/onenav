@@ -28,9 +28,9 @@ export interface PkceDraft {
 }
 
 export const DEFAULT_CHAT_CONFIG: ChatConfig = {
-  backendId: 'guest-chat-rpc',
-  // 直连 RPC 后端填的是 Supabase 项目地址（不是站点地址）
-  baseUrl: 'https://liyvthvewaqxmsbmgupb.supabase.co',
+  backendId: 'guest-chat-oidc',
+  // 自建 Go 后端地址（本地默认；部署后改成自己的域名，例如 https://chat.example.com）
+  baseUrl: 'http://localhost:8080',
   clientId: 'onenav-chat',
 }
 

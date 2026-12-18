@@ -27,7 +27,7 @@ function errorText(err: unknown): string {
     if (err.code === 'NOT_ROOM_MEMBER') return '你不在这个房间里'
     if (err.code === 'ROOM_LOCKED') return '房间已锁定，只能查看历史'
     if (err.code === 'NOT_FOUND') return '邀请码无效，或房间不存在'
-    if (err.code === 'AUTH_REQUIRED') return '当前后端只支持凭邀请码进入'
+    if (err.code === 'AUTH_REQUIRED') return '登录已失效，请重新登录，或凭邀请码进入'
     return `${err.message}（${err.code}）`
   }
   return err instanceof Error ? err.message : String(err)

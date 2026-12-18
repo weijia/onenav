@@ -190,7 +190,7 @@ export function createGuestChatOidcBackend(overrides: Partial<GuestChatDeps> = {
 
   return {
     id: GUEST_CHAT_BACKEND_ID,
-    label: 'guest-chat-platform（OIDC 风格）',
+    label: '自建后端（OAuth PKCE + /api/v1）',
 
     capabilities: () => CAPABILITIES,
 
@@ -315,6 +315,14 @@ export function createGuestChatOidcBackend(overrides: Partial<GuestChatDeps> = {
         session,
         `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
         { method: 'POST', body: JSON.stringify({ content }) },
+      )
+    },
+
+    async setRoomLock(session, roomId, locked): Promise<ChatRoomSummary> {
+      return authorized<ChatRoomSummary>(
+        session,
+        `/api/v1/rooms/${encodeURIComponent(roomId)}/${locked ? 'lock' : 'unlock'}`,
+        { method: 'POST' },
       )
     },
 
