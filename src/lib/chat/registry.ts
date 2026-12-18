@@ -3,14 +3,16 @@
  */
 
 import { guestChatOidcBackend } from './backends/guest-chat-oidc'
+import { guestChatRpcBackend } from './backends/guest-chat-rpc'
 import type { ChatBackend } from './types'
 
 export const CHAT_BACKENDS: Record<string, ChatBackend> = {
+  [guestChatRpcBackend.id]: guestChatRpcBackend,
+  // 旧适配器指向 /oauth/* 与 /api/v1/*，线上没有部署，只留作对照与回退
   [guestChatOidcBackend.id]: guestChatOidcBackend,
-  // 以后换后端只加一行：matrixBackend / selfHostedBackend …
 }
 
-export const DEFAULT_CHAT_BACKEND_ID = guestChatOidcBackend.id
+export const DEFAULT_CHAT_BACKEND_ID = guestChatRpcBackend.id
 
 export function getChatBackend(id: string): ChatBackend | undefined {
   return CHAT_BACKENDS[id]

@@ -28,8 +28,9 @@ export interface PkceDraft {
 }
 
 export const DEFAULT_CHAT_CONFIG: ChatConfig = {
-  backendId: 'guest-chat-oidc',
-  baseUrl: '',
+  backendId: 'guest-chat-rpc',
+  // 直连 RPC 后端填的是 Supabase 项目地址（不是站点地址）
+  baseUrl: 'https://liyvthvewaqxmsbmgupb.supabase.co',
   clientId: 'onenav-chat',
 }
 

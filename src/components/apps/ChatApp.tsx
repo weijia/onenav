@@ -23,9 +23,11 @@ type Phase = 'loading' | 'login' | 'chat' | 'error'
 
 function errorText(err: unknown): string {
   if (err instanceof ChatApiError) {
-    if (err.code === 'NETWORK') return '连不上服务器，检查后端地址或网络'
+    if (err.code === 'NETWORK') return '连不上服务器，检查网络或后端地址'
     if (err.code === 'NOT_ROOM_MEMBER') return '你不在这个房间里'
-    if (err.code === 'NOT_FOUND') return '接口不存在（确认后端已部署 /api/v1 与 /oauth）'
+    if (err.code === 'ROOM_LOCKED') return '房间已锁定，只能查看历史'
+    if (err.code === 'NOT_FOUND') return '邀请码无效，或房间不存在'
+    if (err.code === 'AUTH_REQUIRED') return '当前后端只支持凭邀请码进入'
     return `${err.message}（${err.code}）`
   }
   return err instanceof Error ? err.message : String(err)
@@ -295,19 +297,21 @@ export default function ChatApp() {
             <p className="text-sm text-white/60">先在设置里填后端地址（例如 https://chat.example.com），再登录或作为访客进房。</p>
           ) : (
             <>
-              <section className="space-y-2">
-                <h3 className="text-sm text-white/50">账号登录</h3>
-                <p className="text-xs text-white/40 leading-relaxed">
-                  跳到后端授权页登录，成功后自动带回本页。浏览器只保存 access / refresh token。
-                </p>
-                <button
-                  onClick={() => void handleStartLogin()}
-                  disabled={busy}
-                  className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-sm disabled:opacity-50"
-                >
-                  去登录 <ArrowRight className="w-4 h-4" />
-                </button>
-              </section>
+              {capabilities.login && (
+                <section className="space-y-2">
+                  <h3 className="text-sm text-white/50">账号登录</h3>
+                  <p className="text-xs text-white/40 leading-relaxed">
+                    跳到后端授权页登录，成功后自动带回本页。浏览器只保存 access / refresh token。
+                  </p>
+                  <button
+                    onClick={() => void handleStartLogin()}
+                    disabled={busy}
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 text-sm disabled:opacity-50"
+                  >
+                    去登录 <ArrowRight className="w-4 h-4" />
+                  </button>
+                </section>
+              )}
 
               {capabilities.guestJoin && (
                 <section className="space-y-2 pt-4 border-t border-white/10">
@@ -334,7 +338,7 @@ export default function ChatApp() {
                       <UserRound className="w-4 h-4" /> 进入
                     </button>
                   </div>
-                  <p className="text-xs text-white/35">访客身份 12 小时有效，不需要密码；换房请重新输入该房邀请码。</p>
+                  <p className="text-xs text-white/35">凭邀请码即可进入，不需要密码；换房请重新输入该房邀请码。</p>
                 </section>
               )}
             </>
