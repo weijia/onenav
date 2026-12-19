@@ -27,10 +27,20 @@ export interface PkceDraft {
   createdAt: number
 }
 
+/** 自建 Go 后端的线上地址：已部署在服务器 Docker 上，由 Caddy 自动签发 Let's Encrypt 证书 */
+export const CHAT_PRODUCTION_BASE_URL = 'https://tencent-225.weijia.net.eu.org'
+
+/**
+ * 默认后端地址：本地跑 `vite dev`（localhost/127.0.0.1）时指向本机 8080，
+ * 其余情况（GitHub Pages 等线上环境）直接连已部署的服务，用户打开就能登录，无需手工填地址。
+ */
+function defaultBaseUrl(): string {
+  return isLocalHost() ? 'http://localhost:8080' : CHAT_PRODUCTION_BASE_URL
+}
+
 export const DEFAULT_CHAT_CONFIG: ChatConfig = {
   backendId: 'guest-chat-oidc',
-  // 自建 Go 后端地址（本地默认；部署后改成自己的域名，例如 https://chat.example.com）
-  baseUrl: 'http://localhost:8080',
+  baseUrl: defaultBaseUrl(),
   clientId: 'onenav-chat',
 }
 
@@ -51,9 +61,27 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
+/** 当前页面是否在本机开发环境（vite dev / 本地预览）打开 */
+function isLocalHost(): boolean {
+  try {
+    const host = window.location.hostname
+    return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0'
+  } catch {
+    return false
+  }
+}
+
+const LOCAL_BASE_URLS = ['http://localhost:8080', 'http://127.0.0.1:8080']
+
 export function readChatConfig(): ChatConfig {
   const stored = readJson<Partial<ChatConfig>>(CHAT_STORAGE_KEYS.config)
-  return { ...DEFAULT_CHAT_CONFIG, ...(stored ?? {}) }
+  const merged = { ...DEFAULT_CHAT_CONFIG, ...(stored ?? {}) }
+  // 旧版本把默认地址写成 localhost:8080，线上打开时会一直连不上：
+  // 线上环境（非本机）遇到本机地址就换成线上地址，本机开发则保留用户自己填的值。
+  if (!isLocalHost() && LOCAL_BASE_URLS.includes(merged.baseUrl.trim())) {
+    return { ...merged, baseUrl: CHAT_PRODUCTION_BASE_URL }
+  }
+  return merged
 }
 
 export function writeChatConfig(config: ChatConfig): void {
