@@ -69,6 +69,7 @@ const CAPABILITIES: ChatCapabilities = {
   media: false,
   deleteMessage: false,
   canLock: true,
+  canCreateRoom: true,
 }
 
 interface TokenResponse {
@@ -324,6 +325,21 @@ export function createGuestChatOidcBackend(overrides: Partial<GuestChatDeps> = {
         `/api/v1/rooms/${encodeURIComponent(roomId)}/${locked ? 'lock' : 'unlock'}`,
         { method: 'POST' },
       )
+    },
+
+    /** 匿名建房：不带 Authorization，只用服务端的 IP 限流兜底 */
+    async createRoom(baseUrl, name): Promise<ChatRoomSummary> {
+      const response = await deps.fetchImpl(`${normalizeBase(baseUrl)}/api/v1/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      })
+      const payload = await readJson(response)
+      if (!response.ok) throw errFromResponse(payload, response.status)
+      const envelope = payload as { data?: ChatRoomSummary } | null
+      const room = envelope?.data
+      if (!room?.id) throw new ChatApiError('INTERNAL_ERROR', '服务端没有返回房间信息', response.status)
+      return room
     },
 
     subscribe(session, options: SubscribeOptions, onPage): () => void {

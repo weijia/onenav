@@ -93,6 +93,8 @@ export interface ChatCapabilities {
   deleteMessage: boolean
   /** 是否支持房主/管理员锁房（后端有 /rooms/:id/lock|unlock 才置 true） */
   canLock: boolean
+  /** 是否支持匿名创建房间（后端有匿名 POST /api/v1/rooms 才置 true） */
+  canCreateRoom?: boolean
 }
 
 export interface GuestJoinInput {
@@ -137,6 +139,12 @@ export interface ChatBackend {
 
   /** 锁房 / 解锁；后端不支持时不要实现（`capabilities().canLock === false`） */
   setRoomLock?(session: ChatSession, roomId: string, locked: boolean): Promise<ChatRoomSummary>
+
+  /**
+   * 匿名建房：不需要 session / 登录，只要房间名，返回带邀请码的房间。
+   * 后端不支持时不要实现（`capabilities().canCreateRoom === false`）。
+   */
+  createRoom?(baseUrl: string, name: string): Promise<ChatRoomSummary>
 
   subscribe?(session: ChatSession, options: SubscribeOptions, onPage: (page: ChatMessagePage) => void): () => void
 }

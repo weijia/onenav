@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, LogOut, MessageCircle, RefreshCw, Send, Settings2, UserRound } from 'lucide-react'
+import { ArrowRight, LogOut, MessageCircle, Plus, RefreshCw, Send, Settings2, UserRound } from 'lucide-react'
 import {
   ChatApiError,
   type ChatIdentity,
@@ -55,6 +55,7 @@ export default function ChatApp() {
   const [showConfig, setShowConfig] = useState(false)
   const [inviteCode, setInviteCode] = useState('')
   const [nickname, setNickname] = useState('')
+  const [newRoomName, setNewRoomName] = useState('')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -176,6 +177,29 @@ export default function ChatApp() {
         nickname: nickname.trim() || '访客',
         visitorId,
       })
+      await enterChat(next)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 匿名建房：先建再立刻以访客身份进房，不需要任何账号 */
+  const handleCreateRoom = async () => {
+    if (!backend.createRoom) return
+    setBusy(true)
+    setError(null)
+    try {
+      const room = await backend.createRoom(config.baseUrl, newRoomName.trim())
+      if (!room.inviteCode) throw new ChatApiError('INTERNAL_ERROR', '服务端没有返回邀请码')
+      setInviteCode(room.inviteCode)
+      const next = await backend.guestLogin(config.baseUrl, config.clientId, {
+        inviteCode: room.inviteCode,
+        nickname: nickname.trim() || '访客',
+        visitorId: getVisitorId(),
+      })
+      setNewRoomName('')
       await enterChat(next)
     } catch (err) {
       setError(errorText(err))
@@ -339,6 +363,31 @@ export default function ChatApp() {
                     </button>
                   </div>
                   <p className="text-xs text-white/35">凭邀请码即可进入，不需要密码；换房请重新输入该房邀请码。</p>
+                </section>
+              )}
+
+              {capabilities.canCreateRoom && backend.createRoom && (
+                <section className="space-y-2 pt-4 border-t border-white/10">
+                  <h3 className="text-sm text-white/50">没有邀请码？新建一个房间</h3>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={newRoomName}
+                      onChange={(e) => setNewRoomName(e.target.value)}
+                      placeholder="房间名（1-40 字）"
+                      maxLength={40}
+                      className="px-3 py-2 rounded-lg bg-white/10 text-sm w-56 outline-none placeholder:text-white/30"
+                    />
+                    <button
+                      onClick={() => void handleCreateRoom()}
+                      disabled={busy || !newRoomName.trim()}
+                      className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 text-sm disabled:opacity-40"
+                    >
+                      <Plus className="w-4 h-4" /> 创建并进入
+                    </button>
+                  </div>
+                  <p className="text-xs text-white/35">
+                    创建后自动进房，并把邀请码填在上面的输入框；把邀请码发给别人即可一起聊，全程不需要账号。
+                  </p>
                 </section>
               )}
             </>
