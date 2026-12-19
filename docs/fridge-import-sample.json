@@ -1,0 +1,18 @@
+{
+  "version": "fridge-import/v1",
+  "items": [
+    { "name": "鲜牛奶", "qty": 2, "unit": "盒", "category": "dairy", "zone": "cold" },
+    { "name": "西兰花", "qty": 1, "unit": "颗", "category": "vegetable", "expiresAt": "2026-12-25" }
+  ],
+  "orders": [
+    {
+      "source": "盒马",
+      "orderedAt": "2026-12-18",
+      "ref": "HMA20261218001",
+      "items": [
+        { "name": "鸡蛋", "qty": 30, "unit": "个", "category": "egg" },
+        { "name": "三文鱼", "qty": 1, "unit": "份", "category": "meat", "zone": "freezer" }
+      ]
+    }
+  ]
+}

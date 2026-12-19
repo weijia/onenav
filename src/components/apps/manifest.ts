@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CalendarDays, Castle, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Server, UtensilsCrossed, Wallet } from 'lucide-react'
+import { CalendarDays, Castle, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, UtensilsCrossed, Wallet } from 'lucide-react'
 
 /**
  * 内置小应用的轻量元信息。
@@ -116,6 +116,14 @@ export const APP_MANIFEST: AppMeta[] = [
     accent: 'from-sky-500 to-indigo-600',
     description: '账号登录 / 访客进房 · 实时收发',
     entry: 'apps/chat/index.html',
+  },
+  {
+    id: 'fridge',
+    name: '电子冰箱',
+    icon: Refrigerator,
+    accent: 'from-cyan-500 to-sky-600',
+    description: '开门看库存 · 订单 JSON 导入 · 到期提醒',
+    entry: 'apps/fridge/index.html',
   },
 ]
 
