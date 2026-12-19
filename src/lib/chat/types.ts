@@ -50,9 +50,17 @@ export interface ChatMessage {
   roomId: string
   sender: ChatMessageSender
   content: string
-  messageType: 'text' | 'image' | 'video'
+  messageType: 'text' | 'image' | 'video' | 'audio'
   mediaUrl?: string | null
   createdAt: string
+}
+
+/** 媒体上传成功后的引用（后端 /media 接口返回） */
+export interface ChatMediaRef {
+  mediaUrl: string
+  messageType: 'image' | 'video' | 'audio'
+  size?: number
+  contentType?: string
 }
 
 export interface ChatMessagePage {
@@ -95,6 +103,8 @@ export interface ChatCapabilities {
   canLock: boolean
   /** 是否支持匿名创建房间（后端有匿名 POST /api/v1/rooms 才置 true） */
   canCreateRoom?: boolean
+  /** 是否支持导出聊天记录（后端有 GET /rooms/:id/export 才置 true） */
+  canExport?: boolean
 }
 
 export interface GuestJoinInput {
@@ -145,6 +155,18 @@ export interface ChatBackend {
    * 后端不支持时不要实现（`capabilities().canCreateRoom === false`）。
    */
   createRoom?(baseUrl: string, name: string): Promise<ChatRoomSummary>
+
+  /**
+   * 发图片/视频/语音：内部先上传再落消息，页面只给 File。
+   * 后端不支持时不要实现（`capabilities().media === false`）。
+   */
+  sendMedia?(session: ChatSession, roomId: string, file: File, caption?: string): Promise<ChatMessage>
+
+  /**
+   * 导出聊天记录：返回可直接下载的 HTML Blob（时间区间为空表示不限）。
+   * 后端不支持时不要实现（`capabilities().canExport === false`）。
+   */
+  exportRoom?(session: ChatSession, roomId: string, start?: Date, end?: Date): Promise<Blob>
 
   subscribe?(session: ChatSession, options: SubscribeOptions, onPage: (page: ChatMessagePage) => void): () => void
 }

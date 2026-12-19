@@ -12,6 +12,7 @@ import {
   type ChatBackend,
   type ChatCapabilities,
   type ChatIdentity,
+  type ChatMediaRef,
   type ChatMessage,
   type ChatMessagePage,
   type ChatRoomSummary,
@@ -66,10 +67,19 @@ const CAPABILITIES: ChatCapabilities = {
   guestJoin: true,
   requiresBaseUrl: true,
   realtime: 'poll',
-  media: false,
+  media: true,
   deleteMessage: false,
   canLock: true,
   canCreateRoom: true,
+  canExport: true,
+}
+
+/** 只按 MIME 前缀判断，交给服务端再做真实类型嗅探 */
+function mediaKindOf(mime: string): 'image' | 'video' | 'audio' | null {
+  if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('video/')) return 'video'
+  if (mime.startsWith('audio/')) return 'audio'
+  return null
 }
 
 interface TokenResponse {
@@ -317,6 +327,48 @@ export function createGuestChatOidcBackend(overrides: Partial<GuestChatDeps> = {
         `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
         { method: 'POST', body: JSON.stringify({ content }) },
       )
+    },
+
+    /** 图片/视频/语音：先传二进制拿到 mediaUrl，再发一条媒体消息 */
+    async sendMedia(session, roomId, file, caption = ''): Promise<ChatMessage> {
+      const kind = mediaKindOf(file.type)
+      if (!kind) throw new ChatApiError('VALIDATION_ERROR', `不支持的文件类型：${file.type || '未知'}`, 400)
+
+      const form = new FormData()
+      form.append('file', file, file.name)
+      const uploadResp = await deps.fetchImpl(
+        `${normalizeBase(session.baseUrl)}/api/v1/rooms/${encodeURIComponent(roomId)}/media?kind=${kind}`,
+        {
+          method: 'POST',
+          // 不能手动设 Content-Type，浏览器要自己带 multipart boundary
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+          body: form,
+        },
+      )
+      const uploadPayload = await readJson(uploadResp)
+      if (uploadResp.status === 401) throw new ChatApiError('AUTH_REQUIRED', '登录已失效，请重新登录', 401)
+      if (!uploadResp.ok) throw errFromResponse(uploadPayload, uploadResp.status)
+      const ref = (uploadPayload as { data?: ChatMediaRef } | null)?.data
+      if (!ref?.mediaUrl) throw new ChatApiError('INTERNAL_ERROR', '上传成功但没有返回 mediaUrl', uploadResp.status)
+
+      return authorized<ChatMessage>(
+        session,
+        `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
+        { method: 'POST', body: JSON.stringify({ content: caption.trim(), messageType: ref.messageType, mediaUrl: ref.mediaUrl }) },
+      )
+    },
+
+    /** 导出：后端直接返回 HTML，这里只负责拿 Blob 交给页面下载 */
+    async exportRoom(session, roomId, start?: Date, end?: Date): Promise<Blob> {
+      const params = new URLSearchParams({ format: 'html' })
+      if (start) params.set('startTime', start.toISOString())
+      if (end) params.set('endTime', end.toISOString())
+      const response = await deps.fetchImpl(
+        `${normalizeBase(session.baseUrl)}/api/v1/rooms/${encodeURIComponent(roomId)}/export?${params.toString()}`,
+        { headers: { Authorization: `Bearer ${session.accessToken}` } },
+      )
+      if (!response.ok) throw errFromResponse(await readJson(response), response.status)
+      return await response.blob()
     },
 
     async setRoomLock(session, roomId, locked): Promise<ChatRoomSummary> {

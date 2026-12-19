@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, LogOut, MessageCircle, Plus, RefreshCw, Send, Settings2, UserRound } from 'lucide-react'
+import {
+  ArrowRight,
+  Download,
+  Image as ImageIcon,
+  LogOut,
+  MessageCircle,
+  Mic,
+  Plus,
+  RefreshCw,
+  Send,
+  Settings2,
+  UserRound,
+  Video,
+} from 'lucide-react'
 import {
   ChatApiError,
   type ChatIdentity,
@@ -58,6 +71,14 @@ export default function ChatApp() {
   const [newRoomName, setNewRoomName] = useState('')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportFrom, setExportFrom] = useState('')
+  const [exportTo, setExportTo] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const videoInputRef = useRef<HTMLInputElement | null>(null)
+  const audioInputRef = useRef<HTMLInputElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const backend = useMemo(() => resolveChatBackend(config.backendId), [config.backendId])
   const capabilities = backend.capabilities()
@@ -231,6 +252,51 @@ export default function ChatApp() {
     }
   }
 
+  /** 图片/视频/语音：选中文件后直接上传 + 发送，草稿里已输入的文字作为说明 */
+  const handlePickMedia = async (file: File | null) => {
+    if (!file || !session || !roomId || !backend.sendMedia || uploading) return
+    const room = rooms.find((r) => r.id === roomId)
+    if (room?.status === 'locked') return
+    setUploading(true)
+    setError(null)
+    try {
+      const message = await backend.sendMedia(session, roomId, file, draft.trim())
+      setDraft('')
+      setMessages((prev) => mergeMessages(prev, [message]))
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  /** 导出：默认导出全部，也可只导某个时间区间（和后端 export 接口对齐） */
+  const handleExport = async () => {
+    if (!session || !roomId || !backend.exportRoom || exporting) return
+    setExporting(true)
+    setError(null)
+    try {
+      const start = exportFrom ? new Date(exportFrom) : undefined
+      const end = exportTo ? new Date(exportTo) : undefined
+      const blob = await backend.exportRoom(session, roomId, start, end)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `chat-${(activeRoom?.name ?? 'room').replace(/[\\/:*?"<>|]/g, '_')}-${new Date()
+        .toISOString()
+        .slice(0, 10)}.html`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      setExportOpen(false)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const activeRoom = rooms.find((r) => r.id === roomId) ?? null
   const roomLocked = activeRoom?.status === 'locked'
   const canLock = Boolean(identity?.kind === 'user' && backend.capabilities().canLock && backend.setRoomLock)
@@ -274,6 +340,15 @@ export default function ChatApp() {
           <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200/90">已锁定</span>
         )}
         <span className="ml-auto flex items-center gap-1">
+          {phase === 'chat' && capabilities.canExport && backend.exportRoom && (
+            <button
+              onClick={() => setExportOpen((v) => !v)}
+              className="px-2 py-1 rounded hover:bg-white/10"
+              title="导出聊天记录（图片/视频/语音带链接）"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
           {phase === 'chat' && canLock && (
             <button
               onClick={() => void handleToggleLock()}
@@ -307,6 +382,48 @@ export default function ChatApp() {
           }}
           onClose={() => setShowConfig(false)}
         />
+      )}
+
+      {exportOpen && (
+        <div className="mx-4 mt-3 rounded-xl bg-white/5 p-3 space-y-2 text-xs shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="text-white/50">导出聊天记录</span>
+            <button onClick={() => setExportOpen(false)} className="ml-auto px-2 py-1 rounded hover:bg-white/10 text-white/50">
+              收起
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1">
+              <span className="text-white/50">起</span>
+              <input
+                type="datetime-local"
+                value={exportFrom}
+                onChange={(e) => setExportFrom(e.target.value)}
+                className="bg-white/10 rounded px-2 py-1 outline-none"
+              />
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-white/50">止</span>
+              <input
+                type="datetime-local"
+                value={exportTo}
+                onChange={(e) => setExportTo(e.target.value)}
+                className="bg-white/10 rounded px-2 py-1 outline-none"
+              />
+            </label>
+            <button
+              onClick={() => void handleExport()}
+              disabled={exporting}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-40"
+            >
+              {exporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              导出 HTML
+            </button>
+          </div>
+          <p className="text-white/35 leading-relaxed">
+            不填时间就是全部记录；导出的 HTML 里图片/视频/语音用服务器链接，直接在浏览器打开即可查看。
+          </p>
+        </div>
       )}
 
       {error && (
@@ -425,7 +542,22 @@ export default function ChatApp() {
                 <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
                   <div className={`max-w-[78%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${mine ? 'bg-sky-500/25' : 'bg-white/8'}`}>
                     {!mine && <div className="text-[11px] text-white/45 mb-0.5">{m.sender.name}</div>}
-                    <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                    {m.messageType === 'image' && m.mediaUrl && (
+                      <a href={m.mediaUrl} target="_blank" rel="noreferrer">
+                        <img src={m.mediaUrl} alt={m.content || '图片'} loading="lazy" className="max-w-full rounded-xl mb-1" />
+                      </a>
+                    )}
+                    {m.messageType === 'video' && m.mediaUrl && (
+                      <video controls preload="metadata" className="max-w-full rounded-xl mb-1">
+                        <source src={m.mediaUrl} />
+                      </video>
+                    )}
+                    {m.messageType === 'audio' && m.mediaUrl && (
+                      <audio controls preload="metadata" className="w-full mb-1">
+                        <source src={m.mediaUrl} />
+                      </audio>
+                    )}
+                    {m.content && <div className="whitespace-pre-wrap break-words">{m.content}</div>}
                     <div className="text-[10px] text-white/30 mt-1 text-right">{formatTime(m.createdAt)}</div>
                   </div>
                 </div>
@@ -441,6 +573,57 @@ export default function ChatApp() {
           )}
 
           <div className="shrink-0 px-3 py-3 border-t border-white/10 flex items-end gap-2">
+            {capabilities.media && backend.sendMedia && (
+              <>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handlePickMedia(e.target.files?.[0] ?? null)
+                    e.target.value = ''
+                  }}
+                />
+                <input
+                  ref={videoInputRef}
+                  type="file"
+                  accept="video/mp4,video/quicktime,video/webm"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handlePickMedia(e.target.files?.[0] ?? null)
+                    e.target.value = ''
+                  }}
+                />
+                <input
+                  ref={audioInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handlePickMedia(e.target.files?.[0] ?? null)
+                    e.target.value = ''
+                  }}
+                />
+                <div className="flex flex-col gap-1">
+                  {[
+                    { ref: imageInputRef, icon: <ImageIcon className="w-4 h-4" />, title: '发送图片（≤8MB）' },
+                    { ref: videoInputRef, icon: <Video className="w-4 h-4" />, title: '发送视频（≤80MB）' },
+                    { ref: audioInputRef, icon: <Mic className="w-4 h-4" />, title: '发送语音/音频（≤25MB）' },
+                  ].map((item, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => item.ref.current?.click()}
+                      disabled={roomLocked || uploading}
+                      className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/10 flex items-center justify-center disabled:opacity-40"
+                      title={item.title}
+                    >
+                      {item.icon}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
