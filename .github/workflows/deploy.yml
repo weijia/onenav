@@ -72,6 +72,7 @@ jobs:
           webdav-root: online/${{ github.event.repository.name }}
           source-directory: ./dist
           copy-to-latest: 'true'
+          keep-versions: '10'
 
       # ========== 部署到 GitHub Pages ==========
       - name: Setup Pages
