@@ -2,14 +2,20 @@ import { describe, expect, it } from 'vitest'
 import {
   applyDerivedSerials,
   buildDiskTree,
+  diskNumberOf,
+  diskSegmentsOf,
   driveKeyOf,
   findVolume,
+  freeBand,
+  freePercentOf,
+  gbToBytes,
   matchLabel,
   partitionAliasKey,
   partitionBuckets,
   partitionDisplayName,
   type HostDisksDoc,
   type RawDisk,
+  type VolumeNode,
 } from './diskTree'
 import type { ManifestView } from './types'
 
@@ -258,8 +264,180 @@ describe('partitionBuckets', () => {
       matchLabel: '',
       serial: '',
       serialSource: 'none',
+      sizeBytes: 0,
+      freeBytes: 0,
+      percent: null,
+      band: 'unknown',
+      offline: false,
     }))
     expect(partitions).toHaveLength(0)
     expect(loose.map((v) => v.volumeId)).toEqual(['v1'])
+  })
+})
+
+describe('容量 / 盘号 / 盘带分段（对齐 zip-browser 磁盘页口径）', () => {
+  it('GB → 字节：缺失、0、负数都算 0', () => {
+    expect(gbToBytes(2)).toBe(2 * 1024 ** 3)
+    expect(gbToBytes('1.5')).toBe(1.5 * 1024 ** 3)
+    expect(gbToBytes(undefined)).toBe(0)
+    expect(gbToBytes(0)).toBe(0)
+    expect(gbToBytes(-3)).toBe(0)
+    expect(gbToBytes('abc')).toBe(0)
+  })
+
+  it('剩余百分比：按容量算，容量缺时退回已用百分比，都没有就 null', () => {
+    expect(freePercentOf({ sizeBytes: 100, freeBytes: 40 })).toBe(40)
+    expect(freePercentOf({ sizeBytes: 100, freeBytes: 0 })).toBe(0)
+    // 容量读不到，但记录里有「已用 60%」
+    expect(freePercentOf({ usedPercent: 60 })).toBe(40)
+    expect(freePercentOf({})).toBeNull()
+    expect(freePercentOf({ sizeBytes: 0, freeBytes: 0, usedPercent: null })).toBeNull()
+  })
+
+  it('颜色档：50 以上 ok / 20–49 warn / 20 以下 low / 不知道 unknown', () => {
+    expect(freeBand(60)).toBe('ok')
+    expect(freeBand(50)).toBe('ok')
+    expect(freeBand(49)).toBe('warn')
+    expect(freeBand(20)).toBe('warn')
+    expect(freeBand(19)).toBe('low')
+    expect(freeBand(null)).toBe('unknown')
+    expect(freeBand(undefined)).toBe('unknown')
+  })
+
+  it('盘号只从设备号 / 盘号字段读，读不到就是 null（不按顺序编）', () => {
+    expect(diskNumberOf({ deviceId: '\\\\.\\PHYSICALDRIVE0' })).toBe(0)
+    expect(diskNumberOf({ deviceId: '\\\\.\\PHYSICALDRIVE12' })).toBe(12)
+    expect(diskNumberOf({ diskNumber: 3 })).toBe(3)
+    expect(diskNumberOf({ deviceId: 'WDC PC SN730' })).toBeNull()
+    expect(diskNumberOf({})).toBeNull()
+    expect(diskNumberOf(null)).toBeNull()
+  })
+
+  it('盘带分段：分区优先，没被分区覆盖的卷才单列，容量缺的段照样留着', () => {
+    const volume = (patch: Partial<VolumeNode> & { volumeId: string }): VolumeNode => ({
+      drive: '',
+      alias: '',
+      matchLabel: '',
+      serial: '',
+      serialSource: 'none',
+      sizeBytes: 0,
+      freeBytes: 0,
+      percent: null,
+      band: 'unknown',
+      offline: false,
+      ...patch,
+    })
+    const segments = diskSegmentsOf({
+      partitions: [
+        {
+          deviceId: 'C:',
+          alias: '系统分区',
+          logical: { deviceId: 'C:', volumeName: 'System', sizeGB: 100, freeSpaceGB: 40 },
+          volumes: [volume({ volumeId: 'A401-6B8F', drive: 'C:' })],
+        },
+        { deviceId: 'D:', alias: '', logical: { deviceId: 'D:' }, volumes: [] },
+      ],
+      looseVolumes: [volume({ volumeId: 'loose-1', drive: 'Z:' })],
+    })
+    expect(segments.map((s) => s.kind)).toEqual(['partition', 'partition', 'volume'])
+    const [c, d, z] = segments
+    expect(c.volumeId).toBe('A401-6B8F')
+    expect(c.label).toBe('系统分区')
+    expect(c.sizeBytes).toBe(100 * 1024 ** 3)
+    expect(c.percent).toBe(40)
+    expect(c.band).toBe('warn')
+    // 分区没有容量 → 段上不给百分比，也不冒充「剩 100%」
+    expect(d.sizeBytes).toBe(0)
+    expect(d.percent).toBeNull()
+    expect(d.band).toBe('unknown')
+    expect(z.volumeId).toBe('loose-1')
+  })
+})
+
+describe('buildDiskTree：盘级容量与盘带', () => {
+  const doc: HostDisksDoc = {
+    hosts: [
+      {
+        hostId: 'h1',
+        hostname: 'HOST1',
+        local: true,
+        disks: [
+          {
+            serial: 'SN-DISK0',
+            deviceId: '\\\\.\\PHYSICALDRIVE0',
+            model: 'WDC PC SN730',
+            interfaceType: 'NVMe',
+            temperature: 41,
+            health: 'PASS',
+            logicalDisks: [
+              { deviceId: 'C:', volumeName: 'System', sizeGB: 100, freeSpaceGB: 40, usagePercent: 60 },
+            ],
+            volumes: ['A401-6B8F', 'loose-Z'],
+          },
+        ],
+      },
+    ],
+    volumes: [
+      {
+        volumeId: 'A401-6B8F',
+        drive: 'C:',
+        telemetry: { sizeGB: 100, freeSpaceGB: 40, usagePercent: 60, online: true },
+      },
+      {
+        volumeId: 'loose-Z',
+        drive: 'Z:',
+        telemetry: { sizeGB: 200, freeSpaceGB: 150, usagePercent: 25 },
+      },
+      {
+        volumeId: 'gone-Q',
+        drive: 'Q:',
+        telemetry: { sizeGB: 500, freeSpaceGB: 400, online: false },
+      },
+    ],
+  }
+  const tree = buildDiskTree(doc, [])
+  const disk = tree.hosts[0].disks[0]
+
+  it('盘号与接口从记录里读出来', () => {
+    expect(disk.diskNumber).toBe(0)
+    expect(disk.interfaceType).toBe('NVMe')
+  })
+
+  it('盘带：分区一段 + 没被分区覆盖的卷一段', () => {
+    expect(disk.segments.map((s) => `${s.kind}:${s.drive}`)).toEqual(['partition:C:', 'volume:Z:'])
+    expect(disk.segments[0].volumeId).toBe('A401-6B8F')
+  })
+
+  it('卷容量来自遥测，离线卷留着容量但不进整盘合计', () => {
+    const z = disk.looseVolumes.find((v) => v.volumeId === 'loose-Z')!
+    expect(z.sizeBytes).toBe(200 * 1024 ** 3)
+    expect(z.percent).toBe(75)
+    expect(z.band).toBe('ok')
+    expect(disk.sizeBytes).toBe(300 * 1024 ** 3)
+    expect(disk.freeBytes).toBe(190 * 1024 ** 3)
+    expect(disk.percent).toBe(63)
+    expect(disk.band).toBe('ok')
+    expect(tree.totals.sizeBytes).toBe(300 * 1024 ** 3)
+  })
+
+  it('容量全都没读到时盘级百分比为 null，不写 0%', () => {
+    const blank = buildDiskTree(
+      {
+        hosts: [
+          {
+            hostId: 'h2',
+            hostname: 'HOST2',
+            disks: [{ serial: 'SN-X', logicalDisks: [{ deviceId: 'E:' }] }],
+          },
+        ],
+        volumes: [],
+      },
+      [],
+    )
+    const d = blank.hosts[0].disks[0]
+    expect(d.sizeBytes).toBe(0)
+    expect(d.percent).toBeNull()
+    expect(d.band).toBe('unknown')
+    expect(blank.totals).toEqual({ sizeBytes: 0, freeBytes: 0 })
   })
 })

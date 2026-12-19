@@ -43,7 +43,17 @@ import {
 import FileBrowserSyncPanel from './filebrowser/FileBrowserSyncPanel'
 import { readHostDisksCache, readManifestCache, writeHostDisksCache, writeManifestCache } from './filebrowser/cache'
 import { fetchHostDisksDoc } from './filebrowser/hostDisks'
-import { buildDiskTree, type DiskTreeResult, type HostNode, type PartitionNode, type VolumeNode } from './filebrowser/diskTree'
+import {
+  buildDiskTree,
+  freeBand,
+  type DiskNode,
+  type DiskSegment,
+  type DiskTreeResult,
+  type HostNode,
+  type PartitionNode,
+  type SpaceBand,
+  type VolumeNode,
+} from './filebrowser/diskTree'
 import { filterTree, normalizeManifests, countTaggedNodes } from './filebrowser/normalize'
 import { volumeSerialInfo } from './filebrowser/volumeSerial'
 import type { FileNodeView, FolderNodeView, FsNodeView, ManifestView, RawManifest } from './filebrowser/types'
@@ -57,6 +67,19 @@ type LoadState = 'loading' | 'error' | 'empty' | 'data'
 // 在页面任意处依次键入此 magic code（键盘序列，无需输入框）即切换显示/隐藏。
 const PRIVATE_TAG = 'private'
 const MAGIC_CODE = 'wwssadadba'
+
+/** 磁盘视图的两种画法：盘带（一块盘一张卡 + 卷分段）/ 列表（一行一块盘）。 */
+type DiskViewMode = 'band' | 'list'
+const DISK_VIEW_KEY = 'onenav:filebrowser-disk-view'
+
+/** 认不出来的值一律回到盘带，不留一个空白页；localStorage 不可用也不影响浏览。 */
+function readDiskViewMode(): DiskViewMode {
+  try {
+    return localStorage.getItem(DISK_VIEW_KEY) === 'list' ? 'list' : 'band'
+  } catch {
+    return 'band'
+  }
+}
 
 export default function FileBrowserApp() {
   const [state, setState] = useState<LoadState>('loading')
@@ -110,6 +133,16 @@ export default function FileBrowserApp() {
   const [hostDisksDoc, setHostDisksDoc] = useState<Record<string, unknown> | null>(null)
   const [hostDisksAt, setHostDisksAt] = useState<number | null>(null)
   const [hostDisksError, setHostDisksError] = useState('')
+  // 磁盘视图的画法只记本机（跟目录树的展开状态一样，属于个人视图偏好，不随同步组走）。
+  const [diskMode, setDiskMode] = useState<DiskViewMode>(readDiskViewMode)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DISK_VIEW_KEY, diskMode)
+    } catch {
+      /* 隐私模式等写不了就只影响下次默认值 */
+    }
+  }, [diskMode])
 
   useEffect(() => {
     const isTextInput = (t: EventTarget | null): boolean => {
@@ -594,6 +627,34 @@ export default function FileBrowserApp() {
               <span className="text-white/45">{diskTree.stats.hosts} 台主机</span>
               <span className="text-white/45">{diskTree.stats.disks} 块磁盘</span>
               <span className="text-white/45">{diskTree.stats.volumes} 个卷</span>
+              {diskTree.totals.sizeBytes > 0 && (
+                <span className="text-white/45">
+                  剩 {formatSize(diskTree.totals.freeBytes)} / {formatSize(diskTree.totals.sizeBytes)}
+                </span>
+              )}
+              <div className="flex items-center rounded-lg bg-white/5 p-0.5" role="group" aria-label="磁盘视图">
+                {([
+                  ['band', '盘带'],
+                  ['list', '列表'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setDiskMode(key)}
+                    aria-pressed={diskMode === key}
+                    title={
+                      key === 'band'
+                        ? '一块盘一张卡：盘头 + 按容量归一的盘带（点段展开该卷）+ 分区 / 卷行'
+                        : '一块盘一行：盘号、SN、容量与水位，点开看分区 / 卷'
+                    }
+                    className={`px-2 py-0.5 rounded-md text-xs transition-colors ${
+                      diskMode === key ? 'bg-white/15 text-white' : 'text-white/55 hover:text-white/80'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               {diskTree.inferredVolumes > 0 && (
                 <span className="text-sky-200/60" title="没有遥测/手工 SN、按卷 ID 形如 openlist-<SN>-<数字> 现算出来的">
                   {diskTree.inferredVolumes} 个卷按卷 ID 推断 SN
@@ -608,12 +669,13 @@ export default function FileBrowserApp() {
               {hostDisksError && (
                 <span className="text-amber-300/80 flex items-center gap-1">
                   <FileWarning className="w-3 h-3" />
-                  {hostDisksError}
+                  {hostDisksDoc ? `远端读取失败，显示本地缓存：${hostDisksError}` : hostDisksError}
                 </span>
               )}
             </div>
             <DiskView
               tree={diskTree}
+              mode={diskMode}
               marksByKey={marksByKey}
               tagsByKey={tagsByKey}
               // 标签筛选只在目录视图生效；磁盘视图里标签仅作展示，避免点了却没反应
@@ -1340,11 +1402,60 @@ function FolderTree({
   )
 }
 
+// ── 容量 / 水位：跟 zip-browser 磁盘页同一套口径 ──
+// 剩余 <20% 红、<50% 黄、其余绿；容量没读到就是「未知」，不画成空槽冒充「剩 100%」。
+
+const BAR_TONE: Record<SpaceBand, string> = {
+  ok: 'bg-emerald-400/70',
+  warn: 'bg-amber-400/75',
+  low: 'bg-rose-400/75',
+  unknown: 'bg-white/15',
+}
+
+const SEG_TONE: Record<SpaceBand, string> = {
+  ok: 'border-emerald-400/25 bg-emerald-500/10 hover:bg-emerald-500/15',
+  warn: 'border-amber-400/30 bg-amber-500/10 hover:bg-amber-500/15',
+  low: 'border-rose-400/35 bg-rose-500/10 hover:bg-rose-500/15',
+  unknown: 'border-white/10 bg-white/5 hover:bg-white/10',
+}
+
+/** 容量文案：容量不知道时写「容量未知」，不写 0 B。 */
+function spaceText(sizeBytes: number, freeBytes: number, percent: number | null): string {
+  if (!sizeBytes) return '容量未知'
+  return percent === null ? formatSize(sizeBytes) : `剩 ${formatSize(freeBytes)} / ${formatSize(sizeBytes)}`
+}
+
+/** 细水位条：宽度是「已用」比例，颜色按剩余档位；不知道就只留空槽。 */
+function SpaceBar({
+  percent,
+  band,
+  width = 'w-14',
+}: {
+  percent: number | null
+  band: SpaceBand
+  width?: string
+}) {
+  const used = percent === null ? null : Math.max(0, Math.min(100, 100 - percent))
+  return (
+    <span className={`inline-flex ${width} h-1 rounded-full bg-white/10 overflow-hidden align-middle shrink-0`}>
+      {used !== null && <i className={`h-full ${BAR_TONE[band]}`} style={{ width: `${used}%` }} />}
+    </span>
+  )
+}
+
+/** 剩余百分比文案（磁盘页写「剩 X%」，容量不知道时不写）。 */
+function percentText(sizeBytes: number, percent: number | null): string {
+  if (!sizeBytes) return '容量未知'
+  return percent === null ? '占比未知' : `剩 ${percent}%`
+}
+
 // ── 磁盘视图：主机 → 磁盘 → 逻辑分区 → 卷 →（卷内目录树）──
 //
 // 数据来自数据组里的 host-disks.v2.json（zip-browser 的主机磁盘视图写回的那份），
 // 卷里的目录树复用 /struct 清单（按 volumeId 挂上），所以这是一条从「监控主机」角度
 // 一路看到文件/文件夹的入口，和目录视图共用同一份数据、同一套标签与深挖标记。
+// 画法有两种（跟 zip-browser 的磁盘页一致）：盘带（一块盘一张卡 + 按容量归一分段）
+// 与列表（一行一块盘）；两种画法下面挂的是同一套分区 / 卷行。
 
 /** 一层可展开的行：缩进 + 箭头 + 图标 + 标题 + 元信息。 */
 function DiskLevelRow({
@@ -1356,6 +1467,7 @@ function DiskLevelRow({
   expandable,
   defaultOpen = false,
   collapseSignal,
+  forceOpenSignal,
   children,
 }: {
   depth: number
@@ -1366,6 +1478,8 @@ function DiskLevelRow({
   expandable: boolean
   defaultOpen?: boolean
   collapseSignal: number
+  /** 非 0 时把这一行展开一次（盘带上点某段 → 展开对应卷的目录树） */
+  forceOpenSignal?: number
   children?: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
@@ -1373,11 +1487,14 @@ function DiskLevelRow({
   useEffect(() => {
     if (!defaultOpen) setOpen(false)
   }, [collapseSignal, defaultOpen])
+  useEffect(() => {
+    if (forceOpenSignal) setOpen(true)
+  }, [forceOpenSignal])
   const expanded = open && !!children
   return (
     <div>
       <div
-        className={`group flex items-center gap-1.5 py-1 pr-2 rounded hover:bg-white/5 ${
+        className={`group flex items-center gap-1.5 py-1 pr-2 rounded overflow-hidden hover:bg-white/5 ${
           expandable ? 'cursor-pointer' : ''
         }`}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
@@ -1436,6 +1553,7 @@ function VolumeLevelRow({
   tagsByKey,
   tagFilter,
   collapseSignal,
+  focus,
   onToggle,
   onSetTags,
   onTagClick,
@@ -1447,6 +1565,8 @@ function VolumeLevelRow({
   tagsByKey: Record<string, Record<string, string[]>>
   tagFilter: string | null
   collapseSignal: number
+  /** 盘带上点过哪一段：是这个卷就展开一次 */
+  focus?: { volumeId: string; seq: number } | null
   onToggle: (key: string, path: string) => void
   onSetTags: (key: string, path: string, tags: string[]) => void
   onTagClick: (tag: string) => void
@@ -1455,18 +1575,26 @@ function VolumeLevelRow({
   const tree = node.tree
   const childCount = tree ? tree.children.length : 0
   const markKey = tree?.volumeId || node.volumeId
+  const forceOpenSignal = focus && focus.volumeId === node.volumeId ? focus.seq : 0
   return (
     <DiskLevelRow
       depth={depth}
       icon={<Folder className="w-4 h-4 text-sky-300/70" />}
       expandable={childCount > 0}
       collapseSignal={collapseSignal}
+      forceOpenSignal={forceOpenSignal}
       title={<span className="font-mono text-[13px]">{node.alias || node.volumeId}</span>}
       subtitle={
-        <span className="flex items-center gap-1.5 min-w-0 text-white/40 text-xs">
+        <span className="flex items-center gap-1.5 min-w-0 overflow-hidden text-white/40 text-xs">
           {node.alias && <DiskChip tone="amber">别名 {node.alias}</DiskChip>}
           {node.drive && <span className="shrink-0">{node.drive}</span>}
-          {!childCount && <span className="shrink-0">（清单里没有这个卷的目录结构）</span>}
+          {node.offline && <DiskChip tone="amber">离线</DiskChip>}
+          <span className="min-w-0 truncate">{spaceText(node.sizeBytes, node.freeBytes, node.percent)}</span>
+          {!childCount && (
+            <span className="min-w-0 truncate" title="清单里没有这个卷的目录结构">
+              （无目录结构）
+            </span>
+          )}
         </span>
       }
       meta={
@@ -1488,6 +1616,7 @@ function VolumeLevelRow({
           {node.totalSize !== undefined && node.totalSize > 0 && (
             <span className="text-white/35 text-[11px] font-mono tabular-nums">{formatSize(node.totalSize)}</span>
           )}
+          <SpaceBar percent={node.percent} band={node.band} />
         </>
       }
     >
@@ -1532,6 +1661,11 @@ function PartitionLevelRow({
     typeof logical?.freeSpaceGB === 'number' ? `剩余 ${logical.freeSpaceGB} GB` : '',
     typeof logical?.usagePercent === 'number' ? `占用 ${logical.usagePercent}%` : '',
   ].filter(Boolean)
+  // 分区的水位：遥测记的是「已用百分比」，页面上要的是「还剩多少」
+  const freePercent =
+    typeof logical?.usagePercent === 'number'
+      ? Math.max(0, Math.min(100, Math.round(100 - logical.usagePercent)))
+      : null
   return (
     <DiskLevelRow
       depth={depth}
@@ -1547,7 +1681,10 @@ function PartitionLevelRow({
         </span>
       }
       meta={
-        <span className="text-white/35 text-[11px]">{partition.volumes.length} 个卷</span>
+        <>
+          <SpaceBar percent={freePercent} band={freeBand(freePercent)} />
+          <span className="text-white/35 text-[11px]">{partition.volumes.length} 个卷</span>
+        </>
       }
     >
       {partition.volumes.map((v) => (
@@ -1557,13 +1694,157 @@ function PartitionLevelRow({
   )
 }
 
-/** 主机卡片：头部 + 磁盘列表 + 未归属到磁盘的卷。 */
-function HostDiskCard({
-  host,
+/** 一块盘下面的分区 / 卷行（盘带卡与列表行共用同一套）。 */
+function DiskChildren({
+  disk,
+  baseDepth,
   volumeProps,
 }: {
-  host: HostNode
+  disk: DiskNode
+  baseDepth: number
   volumeProps: Omit<Parameters<typeof VolumeLevelRow>[0], 'node' | 'depth'>
+}) {
+  return (
+    <>
+      {disk.partitions.map((p) => (
+        <PartitionLevelRow
+          key={`${p.deviceId}-${p.alias}`}
+          partition={p}
+          depth={baseDepth}
+          volumeProps={volumeProps}
+        />
+      ))}
+      {disk.looseVolumes.length > 0 && (
+        <DiskLevelRow
+          depth={baseDepth}
+          icon={<Folder className="w-4 h-4 text-amber-300/60" />}
+          expandable
+          collapseSignal={0}
+          title={<span className="text-white/70">未归属分区的卷</span>}
+          subtitle={<span className="text-white/35 text-xs">盘符对不上该磁盘的任何逻辑分区</span>}
+          meta={<span className="text-white/35 text-[11px]">{disk.looseVolumes.length} 个</span>}
+        >
+          {disk.looseVolumes.map((v) => (
+            <VolumeLevelRow key={v.volumeId} node={v} depth={baseDepth + 1} {...volumeProps} />
+          ))}
+        </DiskLevelRow>
+      )}
+    </>
+  )
+}
+
+/** 盘带：每段一个卷 / 分区，宽度按这块盘上已知卷的容量占比；点段展开那个卷。 */
+function DiskBand({
+  segments,
+  onOpen,
+}: {
+  segments: DiskSegment[]
+  onOpen: (volumeId: string) => void
+}) {
+  if (!segments.length) {
+    return <div className="text-white/25 text-[11px]">这块盘上没有卷 / 分区记录</div>
+  }
+  const known = segments.reduce((n, seg) => n + Math.max(0, seg.sizeBytes), 0)
+  return (
+    <div className="flex items-stretch gap-1 h-12">
+      {segments.map((seg, i) => {
+        const share = known > 0 ? Math.max(0, seg.sizeBytes) / known : 1 / segments.length
+        const used = seg.percent === null ? null : Math.max(0, Math.min(100, 100 - seg.percent))
+        const tip = [
+          seg.drive,
+          seg.label,
+          seg.volumeId ? `卷 ID ${seg.volumeId}` : '没有卷 ID',
+          percentText(seg.sizeBytes, seg.percent),
+          seg.offline ? '离线' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        const tone = seg.offline ? 'border-dashed border-white/15 bg-white/5' : SEG_TONE[seg.band]
+        return (
+          <button
+            key={`${seg.kind}-${seg.drive || seg.volumeId}-${i}`}
+            type="button"
+            onClick={seg.volumeId ? () => onOpen(seg.volumeId) : undefined}
+            disabled={!seg.volumeId}
+            title={seg.volumeId ? `${tip} · 点击展开这个卷` : tip}
+            className={`min-w-0 flex flex-col justify-between rounded-md border px-1.5 py-1 text-left transition-colors ${tone}`}
+            style={{ flex: `${Math.max(share, 0.06).toFixed(4)} 1 0` }}
+          >
+            <span className="flex items-baseline gap-1 min-w-0">
+              <b className="text-[11px] font-mono text-white/80 truncate">{seg.drive || seg.label}</b>
+              <span className="ml-auto text-[10px] text-white/45 font-mono shrink-0">
+                {percentText(seg.sizeBytes, seg.percent)}
+              </span>
+            </span>
+            <span className="text-[10px] text-white/35 font-mono truncate">
+              {seg.sizeBytes ? formatSize(seg.sizeBytes) : '容量未知'}
+            </span>
+            {used !== null && (
+              <span className="h-1 rounded-full bg-black/30 overflow-hidden">
+                <i className={`block h-full ${BAR_TONE[seg.band]}`} style={{ width: `${used}%` }} />
+              </span>
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 盘带视图里的一块盘：盘头 + 盘带 + 分区 / 卷行。 */
+function DiskBandCard({
+  disk,
+  volumeProps,
+  onFocusVolume,
+}: {
+  disk: DiskNode
+  volumeProps: Omit<Parameters<typeof VolumeLevelRow>[0], 'node' | 'depth'>
+  onFocusVolume: (volumeId: string) => void
+}) {
+  const num = disk.diskNumber === null ? '盘' : `盘#${disk.diskNumber}`
+  const metaBits = [
+    disk.model,
+    disk.interfaceType,
+    spaceText(disk.sizeBytes, disk.freeBytes, disk.percent),
+    disk.temperature !== null ? `${disk.temperature}℃` : '',
+    disk.hasSmart ? '' : '无 SMART 数据',
+  ].filter(Boolean)
+  return (
+    <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 space-y-2">
+      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <span className="text-white/45 text-[11px] font-mono shrink-0">{num}</span>
+        <span className="font-mono text-[13px] text-white/80 truncate">{disk.serial}</span>
+        {disk.manual ? <DiskChip>手建</DiskChip> : <DiskChip>磁盘</DiskChip>}
+        {disk.health && (
+          <DiskChip tone={/good|ok|healthy|pass|正常/i.test(disk.health) ? 'emerald' : 'amber'}>
+            SMART {disk.health}
+          </DiskChip>
+        )}
+        <span className="ml-auto flex items-center gap-1.5 shrink-0">
+          <span className="text-white/40 text-[11px] font-mono">
+            {percentText(disk.sizeBytes, disk.percent)}
+          </span>
+          <SpaceBar percent={disk.percent} band={disk.band} width="w-20" />
+        </span>
+      </div>
+      <div className="text-white/35 text-[11px] truncate">{metaBits.join(' · ')}</div>
+      <DiskBand segments={disk.segments} onOpen={onFocusVolume} />
+      <DiskChildren disk={disk} baseDepth={0} volumeProps={volumeProps} />
+    </div>
+  )
+}
+
+/** 主机卡片：头部 + 磁盘列表（盘带卡 / 列表行）+ 未归属到磁盘的卷。 */
+function HostDiskCard({
+  host,
+  mode,
+  volumeProps,
+  onFocusVolume,
+}: {
+  host: HostNode
+  mode: DiskViewMode
+  volumeProps: Omit<Parameters<typeof VolumeLevelRow>[0], 'node' | 'depth'>
+  onFocusVolume: (volumeId: string) => void
 }) {
   const volumeCount = host.disks.reduce(
     (n, d) => n + d.partitions.reduce((p, part) => p + part.volumes.length, 0) + d.looseVolumes.length,
@@ -1582,60 +1863,61 @@ function HostDiskCard({
           {host.disks.length} 块磁盘 · {volumeCount} 个卷
         </span>
       </div>
-      <div className="pt-1 -mx-1">
+      <div className="pt-1 -mx-1 space-y-2">
         {host.disks.length === 0 && host.unassigned.length === 0 && (
           <div className="text-white/30 text-xs px-1">（这台主机没有磁盘信息，也没有卷记录）</div>
         )}
-        {host.disks.map((disk) => (
-          <DiskLevelRow
-            key={disk.serial}
-            depth={0}
-            icon={<HardDrive className="w-4 h-4 text-white/60" />}
-            expandable={disk.partitions.length > 0 || disk.looseVolumes.length > 0}
-            collapseSignal={0}
-            title={<span className="font-mono text-[13px]">{disk.serial}</span>}
-            subtitle={
-              <span className="text-white/40 text-xs truncate">
-                {[disk.model, disk.capacity, disk.mediaType].filter(Boolean).join(' · ')}
-                {disk.hasSmart ? '' : ' · 无 SMART 数据'}
-              </span>
-            }
-            meta={
-              <>
-                {disk.temperature !== null && (
-                  <span className="text-white/40 text-[11px] font-mono">{disk.temperature}℃</span>
-                )}
-                {disk.health && (
-                  <DiskChip tone={/good|ok|healthy|pass|正常/i.test(disk.health) ? 'emerald' : 'amber'}>
-                    {disk.health}
-                  </DiskChip>
-                )}
-                <span className="text-white/35 text-[11px]">
-                  {disk.partitions.length} 个分区
+        {mode === 'band' &&
+          host.disks.map((disk) => (
+            <DiskBandCard
+              key={disk.serial}
+              disk={disk}
+              volumeProps={volumeProps}
+              onFocusVolume={onFocusVolume}
+            />
+          ))}
+        {mode === 'list' &&
+          host.disks.map((disk) => (
+            <DiskLevelRow
+              key={disk.serial}
+              depth={0}
+              icon={<HardDrive className="w-4 h-4 text-white/60" />}
+              expandable={disk.partitions.length > 0 || disk.looseVolumes.length > 0}
+              collapseSignal={0}
+              title={
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-white/45 text-[11px] font-mono shrink-0">
+                    {disk.diskNumber === null ? '盘' : `盘#${disk.diskNumber}`}
+                  </span>
+                  <span className="font-mono text-[13px] truncate">{disk.serial}</span>
                 </span>
-              </>
-            }
-          >
-            {disk.partitions.map((p) => (
-              <PartitionLevelRow key={`${p.deviceId}-${p.alias}`} partition={p} depth={1} volumeProps={volumeProps} />
-            ))}
-            {disk.looseVolumes.length > 0 && (
-              <DiskLevelRow
-                depth={1}
-                icon={<Folder className="w-4 h-4 text-amber-300/60" />}
-                expandable
-                collapseSignal={0}
-                title={<span className="text-white/70">未归属分区的卷</span>}
-                subtitle={<span className="text-white/35 text-xs">盘符对不上该磁盘的任何逻辑分区</span>}
-                meta={<span className="text-white/35 text-[11px]">{disk.looseVolumes.length} 个</span>}
-              >
-                {disk.looseVolumes.map((v) => (
-                  <VolumeLevelRow key={v.volumeId} node={v} depth={2} {...volumeProps} />
-                ))}
-              </DiskLevelRow>
-            )}
-          </DiskLevelRow>
-        ))}
+              }
+              subtitle={
+                <span className="text-white/40 text-xs truncate">
+                  {[
+                    disk.model,
+                    disk.interfaceType,
+                    spaceText(disk.sizeBytes, disk.freeBytes, disk.percent),
+                    disk.temperature !== null ? `${disk.temperature}℃` : '',
+                    disk.hasSmart ? '' : '无 SMART 数据',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              }
+              meta={
+                <>
+                  <span className="text-white/35 text-[11px] font-mono">
+                    {percentText(disk.sizeBytes, disk.percent)}
+                  </span>
+                  <SpaceBar percent={disk.percent} band={disk.band} />
+                  <span className="text-white/35 text-[11px]">{disk.partitions.length} 个分区</span>
+                </>
+              }
+            >
+              <DiskChildren disk={disk} baseDepth={1} volumeProps={volumeProps} />
+            </DiskLevelRow>
+          ))}
         {host.unassigned.length > 0 && (
           <DiskLevelRow
             depth={0}
@@ -1659,6 +1941,7 @@ function HostDiskCard({
 /** 磁盘视图根组件：主机列表 + 未归属主机的卷 + 清单里有、文档里没有的卷。 */
 function DiskView({
   tree,
+  mode,
   marksByKey,
   tagsByKey,
   tagFilter,
@@ -1669,6 +1952,7 @@ function DiskView({
   onEditTags,
 }: {
   tree: DiskTreeResult
+  mode: DiskViewMode
   marksByKey: Record<string, Set<string>>
   tagsByKey: Record<string, Record<string, string[]>>
   tagFilter: string | null
@@ -1678,7 +1962,24 @@ function DiskView({
   onTagClick: (tag: string) => void
   onEditTags: (key: string, path: string, current: string[]) => void
 }) {
-  const volumeProps = { marksByKey, tagsByKey, tagFilter, collapseSignal, onToggle, onSetTags, onTagClick, onEditTags }
+  // 盘带上点了某一段 → 把那个卷的目录树展开一次（seq 递增，重复点同一段也生效）
+  const [focus, setFocus] = useState<{ volumeId: string; seq: number } | null>(null)
+  const focusSeq = useRef(0)
+  const focusVolume = useCallback((volumeId: string) => {
+    focusSeq.current += 1
+    setFocus({ volumeId, seq: focusSeq.current })
+  }, [])
+  const volumeProps = {
+    marksByKey,
+    tagsByKey,
+    tagFilter,
+    collapseSignal,
+    focus,
+    onToggle,
+    onSetTags,
+    onTagClick,
+    onEditTags,
+  }
   const nothing = !tree.hosts.length && !tree.orphanVolumes.length && !tree.unregistered.length
   if (nothing && !tree.emptyHosts.length) {
     return <div className="text-white/30 text-sm text-center py-8">磁盘文档里还没有主机 / 磁盘记录</div>
@@ -1686,7 +1987,13 @@ function DiskView({
   return (
     <div className="space-y-3">
       {tree.hosts.map((h) => (
-        <HostDiskCard key={h.hostId || h.name} host={h} volumeProps={volumeProps} />
+        <HostDiskCard
+          key={h.hostId || h.name}
+          host={h}
+          mode={mode}
+          volumeProps={volumeProps}
+          onFocusVolume={focusVolume}
+        />
       ))}
       {tree.orphanVolumes.length > 0 && (
         <div className="rounded-xl bg-white/5 border border-white/10 p-4 space-y-2">

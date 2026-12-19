@@ -20,6 +20,9 @@ export interface RawLogicalDisk {
   sizeGB?: number
   freeSpaceGB?: number
   usagePercent?: number
+  /** 遥测写端把「这次没采到」的分区标成 online:false，容量留着但不计入当前合计 */
+  online?: boolean
+  lastSeenAt?: string
 }
 
 export interface RawDisk {
@@ -34,6 +37,9 @@ export interface RawDisk {
   hasSmart?: boolean
   capacity?: string
   mediaType?: string
+  interfaceType?: string
+  /** 人工指定的盘（没有遥测明细，容量都是手填的） */
+  manual?: boolean
   logicalDisks?: RawLogicalDisk[]
   /** 挂在盘下的卷：字符串 volumeId 或 { volumeId } 对象 */
   volumes?: Array<string | { volumeId?: string }>
@@ -66,6 +72,11 @@ export interface RawVolume {
     fileSystem?: string
     model?: string
     hostname?: string
+    sizeGB?: number
+    freeSpaceGB?: number
+    usagePercent?: number
+    online?: boolean
+    lastSeenAt?: string
   } | null
 }
 
@@ -82,6 +93,9 @@ export interface HostDisksDoc {
 
 export type SerialSource = 'telemetry' | 'manual' | 'derived' | 'none'
 
+/** 剩余空间的颜色档：够用（ok）/ 吃紧（warn）/ 快满（low）/ 不知道（unknown）。 */
+export type SpaceBand = 'ok' | 'warn' | 'low' | 'unknown'
+
 export interface VolumeNode {
   volumeId: string
   drive: string
@@ -96,6 +110,30 @@ export interface VolumeNode {
   tree?: FolderNodeView
   /** 清单里该卷的分片基名（未挂清单时为 undefined 的替代信息） */
   shardBases?: string[]
+  /** 卷容量 / 剩余（字节）；文档里没写容量时都是 0，不冒充「空着」 */
+  sizeBytes: number
+  freeBytes: number
+  /** 剩余可用百分比；容量与「已用」都拿不到时为 null */
+  percent: number | null
+  band: SpaceBand
+  /** 这次采集没看到这个卷（拔了 / 没挂载）：记录保留，容量不计入合计 */
+  offline: boolean
+}
+
+/** 盘带上的一段：分区或卷收成同一种形状，渲染层不用再分叉。 */
+export interface DiskSegment {
+  kind: 'partition' | 'volume'
+  drive: string
+  /** 点这段能展开的卷；分区没有对应卷记录时为空 */
+  volumeId: string
+  alias: string
+  name: string
+  label: string
+  sizeBytes: number
+  freeBytes: number
+  percent: number | null
+  band: SpaceBand
+  offline: boolean
 }
 
 export interface PartitionNode {
@@ -113,6 +151,20 @@ export interface DiskNode {
   temperature: number | null
   hasSmart: boolean
   mediaType: string
+  interfaceType: string
+  deviceId: string
+  /** 「盘#N」里的 N：只从记录里的设备号 / 盘号读，读不到就是 null（不按顺序编） */
+  diskNumber: number | null
+  /** 人工指定的盘 */
+  manual: boolean
+  /** 这块盘上已知卷的容量合计（字节）；一个都没读到就是 0 */
+  sizeBytes: number
+  freeBytes: number
+  /** 整盘剩余百分比；容量合计为 0 时为 null */
+  percent: number | null
+  band: SpaceBand
+  /** 盘带分段（分区优先，已被分区覆盖的卷不再单列） */
+  segments: DiskSegment[]
   partitions: PartitionNode[]
   /** 盘符对不上任何逻辑分区的卷 */
   looseVolumes: VolumeNode[]
@@ -145,12 +197,75 @@ export interface DiskTreeResult {
   unregistered: UnlistedGroup[]
   generatedAt: string | null
   stats: { hosts: number; disks: number; volumes: number }
+  /** 整页合计：已知卷的容量与剩余（字节），读不到容量的盘不进分母 */
+  totals: { sizeBytes: number; freeBytes: number }
   /** 文档里没有、只能按卷 ID 判断来源的卷数量 */
   inferredVolumes: number
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim())
 const lower = (v: unknown): string => text(v).toLowerCase()
+
+const GB_BYTES = 1024 ** 3
+
+/** PowerShell 口径的 GB → 字节；缺失/非法一律 0（与 zip-browser 同一条算法）。 */
+export function gbToBytes(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n * GB_BYTES : 0
+}
+
+/**
+ * 剩余可用百分比（0–100 整数）。
+ * 容量与剩余都在时按容量算；容量读不到才退回记录里的「已用百分比」；
+ * 两者都没有时返回 null——绝不拿 0 冒充「满了」。
+ */
+export function freePercentOf(row: {
+  sizeBytes?: number | null
+  freeBytes?: number | null
+  usedPercent?: number | null
+} = {}): number | null {
+  const size = Number(row.sizeBytes) || 0
+  const free = Number(row.freeBytes) || 0
+  if (size > 0) {
+    if (free <= 0) return 0
+    return Math.max(0, Math.min(100, Math.round((free / size) * 100)))
+  }
+  const used =
+    row.usedPercent === null || row.usedPercent === undefined ? NaN : Number(row.usedPercent)
+  if (!Number.isFinite(used)) return null
+  return Math.max(0, Math.min(100, Math.round(100 - used)))
+}
+
+/** 剩余百分比 → 颜色档。 */
+export function freeBand(percent: number | null | undefined): SpaceBand {
+  if (percent === null || percent === undefined) return 'unknown'
+  const pct = Number(percent)
+  if (!Number.isFinite(pct)) return 'unknown'
+  if (pct < 20) return 'low'
+  if (pct < 50) return 'warn'
+  return 'ok'
+}
+
+/**
+ * 「盘#N」里的 N：只从记录里真有的东西读——设备 ID（`\\.\PHYSICALDRIVE0`）或盘号字段。
+ * 读不出来就返回 null，页面上只写「盘」，不按顺序编一个号（编出来的号换台机器就不对了）。
+ */
+export function diskNumberOf(
+  disk: {
+    deviceId?: string
+    diskNumber?: number
+    raw?: { diskNumber?: unknown; Number?: unknown; number?: unknown } | null
+  } | null | undefined,
+): number | null {
+  const match = /PHYSICALDRIVE(\d+)/i.exec(text(disk?.deviceId))
+  if (match) return Number(match[1])
+  const candidates = [disk?.diskNumber, disk?.raw?.diskNumber, disk?.raw?.Number, disk?.raw?.number]
+  for (const value of candidates) {
+    const num = Number(value)
+    if (Number.isInteger(num) && num >= 0) return num
+  }
+  return null
+}
 
 const MATCH_LABELS: Record<string, string> = {
   'manual-sn': '手工 SN 映射',
@@ -302,6 +417,64 @@ export function partitionBuckets(
   return { partitions, loose }
 }
 
+/**
+ * 一块盘的分段：分区优先（分区常常就是那个卷，两边都画会把同一块空间数两遍），
+ * 没被任何分区覆盖的卷随后单列。容量读不到的段照样留着（写「容量未知」），不删。
+ */
+export function diskSegmentsOf(disk: {
+  partitions: PartitionNode[]
+  looseVolumes: VolumeNode[]
+}): DiskSegment[] {
+  const segments: DiskSegment[] = []
+  for (const part of disk.partitions) {
+    const logical = part.logical
+    const drive = text(part.deviceId)
+    const key = driveKeyOf(drive)
+    // 分区上挂的那条卷：盘符对得上的优先，没有就取第一条
+    const linked =
+      (key ? part.volumes.find((v) => driveKeyOf(v.drive) === key) : undefined) ||
+      part.volumes[0] ||
+      null
+    const sizeBytes = gbToBytes(logical?.sizeGB)
+    const freeBytes = gbToBytes(logical?.freeSpaceGB)
+    const percent = freePercentOf({
+      sizeBytes,
+      freeBytes,
+      usedPercent: logical?.usagePercent ?? null,
+    })
+    const name = text(logical?.volumeName)
+    segments.push({
+      kind: 'partition',
+      drive,
+      volumeId: linked?.volumeId || '',
+      alias: text(part.alias) || text(linked?.alias),
+      name,
+      label: text(part.alias) || text(linked?.alias) || name || drive || '未命名',
+      sizeBytes,
+      freeBytes,
+      percent,
+      band: freeBand(percent),
+      offline: logical?.online === false,
+    })
+  }
+  for (const vol of disk.looseVolumes) {
+    segments.push({
+      kind: 'volume',
+      drive: vol.drive,
+      volumeId: vol.volumeId,
+      alias: vol.alias,
+      name: '',
+      label: vol.alias || (vol.drive ? `${vol.drive} 卷` : `卷 ${vol.volumeId.slice(0, 10)}`),
+      sizeBytes: vol.sizeBytes,
+      freeBytes: vol.freeBytes,
+      percent: vol.percent,
+      band: vol.band,
+      offline: vol.offline,
+    })
+  }
+  return segments
+}
+
 /** 清单侧索引：volumeId → 盘符节点（含目录树），并留「主机::盘符」「盘符名」两份兜底索引。 */
 interface ManifestIndex {
   byVolumeId: Map<string, FolderNodeView>
@@ -344,6 +517,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
     unregistered: [],
     generatedAt: null,
     stats: { hosts: 0, disks: 0, volumes: 0 },
+    totals: { sizeBytes: 0, freeBytes: 0 },
     inferredVolumes: 0,
   }
   if (!doc || !Array.isArray(doc.hosts)) return empty
@@ -391,6 +565,11 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
     const docTotalSize = typeof rec?.totalSize === 'number' ? rec.totalSize : undefined
     const fileCount = docFileCount && docFileCount > 0 ? docFileCount : (tree?.fileCount ?? docFileCount)
     const totalSize = docTotalSize && docTotalSize > 0 ? docTotalSize : (tree?.totalSize ?? docTotalSize)
+    // 容量来自遥测（sizeGB / freeSpaceGB）；没写就是 0，渲染层据此写「容量未知」而不是「剩 100%」
+    const tel = rec?.telemetry || {}
+    const sizeBytes = gbToBytes(tel.sizeGB)
+    const freeBytes = gbToBytes(tel.freeSpaceGB)
+    const percent = freePercentOf({ sizeBytes, freeBytes, usedPercent: tel.usagePercent ?? null })
     return {
       volumeId: id,
       drive,
@@ -402,6 +581,11 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       totalSize,
       tree,
       shardBases: tree?.shardBases,
+      sizeBytes,
+      freeBytes,
+      percent,
+      band: freeBand(percent),
+      offline: tel.online === false,
     }
   }
 
@@ -412,6 +596,18 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       const { partitions, loose } = partitionBuckets(withDerived, disk, (id) => makeVolume(id, name))
       const aliasOf = (deviceId: string) =>
         text(partitionAliases[partitionAliasKey(hostKey, text(disk.serial), deviceId)])
+      const nodes: PartitionNode[] = partitions.map((p) => ({
+        deviceId: p.deviceId,
+        alias: aliasOf(p.deviceId),
+        logical: p.logical,
+        volumes: p.volumes,
+      }))
+      const segments = diskSegmentsOf({ partitions: nodes, looseVolumes: loose })
+      // 只有读到容量的段才进合计：容量没读到不等于「空着」
+      const known = segments.filter((seg) => seg.sizeBytes > 0)
+      const sizeBytes = known.reduce((n, seg) => n + seg.sizeBytes, 0)
+      const freeBytes = known.reduce((n, seg) => n + seg.freeBytes, 0)
+      const percent = freePercentOf({ sizeBytes, freeBytes })
       return {
         serial: text(disk.serial) || text(disk.diskId) || '（未知 SN）',
         model: text(disk.model),
@@ -420,12 +616,16 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         temperature: typeof disk.temperature === 'number' ? disk.temperature : null,
         hasSmart: disk.hasSmart === true,
         mediaType: text(disk.mediaType),
-        partitions: partitions.map((p) => ({
-          deviceId: p.deviceId,
-          alias: aliasOf(p.deviceId),
-          logical: p.logical,
-          volumes: p.volumes,
-        })),
+        interfaceType: text(disk.interfaceType),
+        deviceId: text(disk.deviceId),
+        diskNumber: diskNumberOf(disk),
+        manual: disk.manual === true,
+        sizeBytes,
+        freeBytes,
+        percent,
+        band: freeBand(percent),
+        segments,
+        partitions: nodes,
         looseVolumes: loose,
       }
     })
@@ -466,6 +666,12 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         totalSize: child.totalSize,
         tree: child,
         shardBases: child.shardBases,
+        // 文档里没有这条卷记录，容量就无从得知：全 0 + percent null，页面写「容量未知」
+        sizeBytes: 0,
+        freeBytes: 0,
+        percent: null,
+        band: 'unknown',
+        offline: false,
       }
       const list = unregisteredMap.get(m.source) || []
       list.push(node)
@@ -491,6 +697,17 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         ),
       0,
     ) + orphanVolumes.length
+  // 整页容量合计只算盘上读到容量的那些段：没读到容量的盘不进分母，免得出一个假百分比
+  const totals = hosts.reduce(
+    (acc, h) => {
+      for (const disk of h.disks) {
+        acc.sizeBytes += disk.sizeBytes
+        acc.freeBytes += disk.freeBytes
+      }
+      return acc
+    },
+    { sizeBytes: 0, freeBytes: 0 },
+  )
 
   return {
     hosts,
@@ -499,6 +716,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
     unregistered,
     generatedAt: text(withDerived.generatedAt) || null,
     stats: { hosts: hosts.length, disks: diskCount, volumes: volumeCount },
+    totals,
     inferredVolumes,
   }
 }
