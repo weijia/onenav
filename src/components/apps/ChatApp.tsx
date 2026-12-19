@@ -10,8 +10,10 @@ import {
   RefreshCw,
   Send,
   Settings2,
+  Square,
   UserRound,
   Video,
+  X,
 } from 'lucide-react'
 import {
   ChatApiError,
@@ -79,6 +81,14 @@ export default function ChatApp() {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const videoInputRef = useRef<HTMLInputElement | null>(null)
   const audioInputRef = useRef<HTMLInputElement | null>(null)
+  // 网页内录音（MediaRecorder）：点麦克风开录，再点方块结束并发送
+  const [recording, setRecording] = useState(false)
+  const [recordSecs, setRecordSecs] = useState(0)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const recordChunksRef = useRef<Blob[]>([])
+  const recordStreamRef = useRef<MediaStream | null>(null)
+  const recordTimerRef = useRef<number | null>(null)
+  const recordIntentRef = useRef<'send' | 'cancel'>('send')
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const backend = useMemo(() => resolveChatBackend(config.backendId), [config.backendId])
   const capabilities = backend.capabilities()
@@ -269,6 +279,101 @@ export default function ChatApp() {
       setUploading(false)
     }
   }
+
+  /** 录音收尾：释放麦克风、清计时器、复位状态 */
+  const cleanupRecording = useCallback(() => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current)
+      recordTimerRef.current = null
+    }
+    recordStreamRef.current?.getTracks().forEach((t) => t.stop())
+    recordStreamRef.current = null
+    recorderRef.current = null
+    recordChunksRef.current = []
+    setRecording(false)
+    setRecordSecs(0)
+  }, [])
+
+  /** 录音点开始；浏览器不支持就直接退回"选文件上传" */
+  const startRecording = async () => {
+    if (!session || !roomId || !backend.sendMedia || uploading || recording) return
+    const room = rooms.find((r) => r.id === roomId)
+    if (room?.status === 'locked') return
+    const supported =
+      typeof MediaRecorder !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function'
+    if (!supported) {
+      audioInputRef.current?.click()
+      return
+    }
+    setError(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      recordStreamRef.current = stream
+      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((t) =>
+        MediaRecorder.isTypeSupported(t),
+      )
+      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      recorderRef.current = rec
+      recordChunksRef.current = []
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) recordChunksRef.current.push(e.data)
+      }
+      rec.onstop = () => {
+        const intent = recordIntentRef.current
+        const type = (rec.mimeType || 'audio/webm').split(';')[0]
+        const blob = new Blob(recordChunksRef.current, { type })
+        cleanupRecording()
+        if (intent === 'cancel' || blob.size === 0) return
+        const ext = type.includes('mp4')
+          ? 'm4a'
+          : type.includes('ogg')
+            ? 'ogg'
+            : type.includes('wav')
+              ? 'wav'
+              : 'webm'
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type })
+        void handlePickMedia(file)
+      }
+      rec.start(1000)
+      setRecording(true)
+      setRecordSecs(0)
+      const startedAt = Date.now()
+      recordTimerRef.current = window.setInterval(() => {
+        const secs = Math.floor((Date.now() - startedAt) / 1000)
+        setRecordSecs(secs)
+        // 单条语音最长 5 分钟，到点自动结束并发送
+        if (secs >= 300 && recorderRef.current?.state === 'recording') {
+          recordIntentRef.current = 'send'
+          recorderRef.current.stop()
+        }
+      }, 500)
+    } catch (err) {
+      cleanupRecording()
+      const name = (err as { name?: string } | null)?.name
+      setError(
+        name === 'NotAllowedError' || name === 'SecurityError'
+          ? '麦克风权限被拒绝，可在浏览器地址栏的权限设置里允许后重试，或改用上传音频文件'
+          : name === 'NotFoundError'
+            ? '没有检测到可用的麦克风设备'
+            : '启动录音失败，可改用上传音频文件',
+      )
+    }
+  }
+
+  /** 结束录音：send=true 结束并发送，false 丢弃 */
+  const stopRecording = (send: boolean) => {
+    const rec = recorderRef.current
+    if (!rec) {
+      cleanupRecording()
+      return
+    }
+    recordIntentRef.current = send ? 'send' : 'cancel'
+    if (rec.state !== 'inactive') rec.stop()
+    else cleanupRecording()
+  }
+
+  // 卸载/切房时别留着麦克风在录音
+  useEffect(() => () => cleanupRecording(), [cleanupRecording])
 
   /** 导出：默认导出全部，也可只导某个时间区间（和后端 export 接口对齐） */
   const handleExport = async () => {
@@ -572,6 +677,28 @@ export default function ChatApp() {
             </div>
           )}
 
+          {recording && (
+            <div className="shrink-0 px-3 pt-2 flex items-center gap-2 text-xs text-rose-200">
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+              <span>
+                录音中 {Math.floor(recordSecs / 60)}:{String(recordSecs % 60).padStart(2, '0')}
+              </span>
+              <span className="text-white/35 hidden sm:inline">再点方块结束并发送</span>
+              <button
+                onClick={() => audioInputRef.current?.click()}
+                className="ml-auto px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white/60"
+              >
+                上传音频
+              </button>
+              <button
+                onClick={() => stopRecording(false)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white/80"
+              >
+                取消
+              </button>
+            </div>
+          )}
+
           <div className="shrink-0 px-3 py-3 border-t border-white/10 flex items-end gap-2">
             {capabilities.media && backend.sendMedia && (
               <>
@@ -609,7 +736,6 @@ export default function ChatApp() {
                   {[
                     { ref: imageInputRef, icon: <ImageIcon className="w-4 h-4" />, title: '发送图片（≤8MB）' },
                     { ref: videoInputRef, icon: <Video className="w-4 h-4" />, title: '发送视频（≤80MB）' },
-                    { ref: audioInputRef, icon: <Mic className="w-4 h-4" />, title: '发送语音/音频（≤25MB）' },
                   ].map((item, idx) => (
                     <button
                       key={idx}
@@ -621,6 +747,27 @@ export default function ChatApp() {
                       {item.icon}
                     </button>
                   ))}
+                  <button
+                    onClick={() => (recording ? stopRecording(true) : void startRecording())}
+                    disabled={roomLocked || uploading}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-40 ${
+                      recording
+                        ? 'bg-rose-500/80 hover:bg-rose-500 ring-2 ring-rose-400/40'
+                        : 'bg-white/5 hover:bg-white/10'
+                    }`}
+                    title={recording ? '结束并发送语音' : '点按录音发语音，再点方块结束发送'}
+                  >
+                    {recording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                  {recording && (
+                    <button
+                      onClick={() => stopRecording(false)}
+                      className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/10 flex items-center justify-center"
+                      title="取消录音"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </>
             )}
