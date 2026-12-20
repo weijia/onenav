@@ -38,21 +38,25 @@ interface CreateOptions {
   onSelect: (id: string) => void
 }
 
-/** 整机尺寸（单位：米，按真实双门冰箱的量级取，相机距离也按这个比例调） */
-const BODY = { w: 1.12, h: 2.26, d: 0.76, wall: 0.055, radius: 0.05 }
+/**
+ * 整机尺寸（单位：米）。卡通造型刻意压矮、加宽、加大圆角，
+ * 不去追真实冰箱的瘦高比例——矮胖才有玩具感。
+ */
+const BODY = { w: 1.34, h: 1.86, d: 0.86, wall: 0.1, radius: 0.05 }
+const PLINTH_H = 0.09 // 底座高度：机身整体抬起来，脚下一圈深色底座
 const INNER = {
   w: BODY.w - BODY.wall * 2,
   h: BODY.h - BODY.wall * 2,
   d: BODY.d - BODY.wall,
 }
-const DOOR_GAP = 1.62 // 冷冻室（上）/ 冷藏室（下）的分界高度
-const DOOR_THICK = 0.085
+const DOOR_GAP = 1.32 // 冷冻室（上）/ 冷藏室（下）的分界高度
+const DOOR_THICK = 0.13
 
 /** 三个间室在场景里的落位：y 是货架面高，rows 决定能摆几层卡片 */
 const ZONE_LAYOUT: Record<FridgeSceneItem['zone'], { shelf: number; max: number }> = {
-  freezer: { shelf: 1.70, max: 8 },
-  cold: { shelf: 1.04, max: 8 },
-  crisper: { shelf: 0.44, max: 4 },
+  freezer: { shelf: 1.40, max: 8 },
+  cold: { shelf: 0.96, max: 8 },
+  crisper: { shelf: 0.40, max: 4 },
 }
 
 const COLUMN_X = [-0.36, -0.12, 0.12, 0.36]
@@ -66,7 +70,7 @@ function rounded(w: number, h: number, d: number, radius = 0.012) {
  * 而不是 PBR 那种连续高光，这样才有动画片的平涂感。
  */
 function toonGradient(): THREE.DataTexture {
-  const data = new Uint8Array([132, 196, 255])
+  const data = new Uint8Array([112, 182, 255])
   const tex = new THREE.DataTexture(data, 3, 1, THREE.RedFormat)
   tex.minFilter = THREE.NearestFilter
   tex.magFilter = THREE.NearestFilter
@@ -161,10 +165,10 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
 
   const scene = new THREE.Scene()
   const camera = new THREE.PerspectiveCamera(36, 1, 0.4, 24)
-  const baseDistance = 4.5
+  const baseDistance = 3.9
   const cameraDir = new THREE.Vector3(0.52, 0.34, 1).normalize()
   let distance = baseDistance
-  const targetPoint = new THREE.Vector3(0, BODY.h * 0.52, 0)
+  const targetPoint = new THREE.Vector3(0, (BODY.h + PLINTH_H) * 0.5, 0)
   const focus = new THREE.Vector3()
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
@@ -182,9 +186,9 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
   host.appendChild(renderer.domElement)
 
   // —— 灯光：卡通风格不用环境反射，一盏主光 + 一盏轮廓光 + 顶部补光就够 ——
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x2a2f3a, 0.72))
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x2a2f3a, 0.58))
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.12)
+  const keyLight = new THREE.DirectionalLight(0xffffff, 0.84)
   keyLight.position.set(2.6, 4.2, 3.2)
   keyLight.castShadow = true
   keyLight.shadow.mapSize.set(1024, 1024)
@@ -198,12 +202,12 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
   keyLight.shadow.normalBias = 0.02
   scene.add(keyLight)
 
-  const rimLight = new THREE.DirectionalLight(0xffd9b0, 0.55)
+  const rimLight = new THREE.DirectionalLight(0xffd9b0, 0.5)
   rimLight.position.set(-3.2, 2.4, -2.4)
   scene.add(rimLight)
 
   // 正面补光：暗色背景里机身不至于糊成一团
-  const fillLight = new THREE.DirectionalLight(0xffffff, 0.4)
+  const fillLight = new THREE.DirectionalLight(0xffffff, 0.34)
   fillLight.position.set(-0.6, 1.2, 4.2)
   scene.add(fillLight)
 
@@ -217,10 +221,11 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
 
   // —— 机体 ——
   const orbit = new THREE.Group()
-  orbit.position.y = BODY.h / 2
+  orbit.position.y = (BODY.h + PLINTH_H) / 2
   scene.add(orbit)
   const body = new THREE.Group()
-  body.position.y = -BODY.h / 2
+  // 机身整体抬到小底座上，脚下留出深色踢脚，矮胖感更明显
+  body.position.y = -BODY.h / 2 + PLINTH_H / 2
   orbit.add(body)
 
   // —— 卡通材质：全部走 Toon（三段明暗）+ 统一描边色，换皮肤只改 color ——
@@ -237,13 +242,17 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
     color: skin.liner,
     gradientMap,
     side: THREE.DoubleSide,
+    // 内胆平面紧贴箱体内壁，靠深度偏移压掉 z-fighting（旋转时不会闪）
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   })
   const doorLinerMat = toonMat(skin.liner)
   const outlineMat = new THREE.MeshBasicMaterial({ color: skin.outline, side: THREE.BackSide })
   const ledMat = new THREE.MeshBasicMaterial({ color: 0xfff4c9 })
 
   const panel = (w: number, h: number, d: number, x: number, y: number, z: number) => {
-    const mesh = new THREE.Mesh(rounded(w, h, d, 0.02), bodyMat)
+    const mesh = new THREE.Mesh(rounded(w, h, d, 0.045), bodyMat)
     mesh.position.set(x, y, z)
     mesh.castShadow = true
     mesh.receiveShadow = true
@@ -260,8 +269,15 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
   panel(BODY.w, BODY.wall, BODY.d, 0, BODY.h - BODY.wall / 2, 0) // 顶
   panel(BODY.w, BODY.wall, BODY.d, 0, BODY.wall / 2, 0) // 底
 
+  // 踢脚底座：比机身窄一圈、颜色压深，看起来像圆滚滚的机身站在小凳子上
+  const plinth = new THREE.Mesh(rounded(BODY.w + 0.08, PLINTH_H, BODY.d + 0.08, 0.04), trimMat)
+  plinth.position.set(0, -PLINTH_H / 2, 0)
+  plinth.castShadow = true
+  plinth.receiveShadow = true
+  body.add(plinth)
+
   // 分界隔板（冷冻室 / 冷藏室之间）
-  const divider = new THREE.Mesh(rounded(BODY.w - BODY.wall * 2, 0.045, BODY.d - BODY.wall, 0.02), trimMat)
+  const divider = new THREE.Mesh(rounded(BODY.w - BODY.wall * 2, 0.05, BODY.d - BODY.wall, 0.024), doorLinerMat)
   divider.position.set(0, DOOR_GAP, BODY.wall / 2)
   divider.castShadow = true
   body.add(divider)
@@ -269,7 +285,9 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
   // 内胆：背板/左右/顶底各一片，浅色，让腔内看起来是「亮着的」
   const liner = new THREE.Group()
   body.add(liner)
-  const innerZBack = -BODY.d / 2 + BODY.wall + 0.012
+  // 内胆平面统一从箱板内表面往里再退 LINER_GAP，否则和箱板共面 → 旋转时 z-fighting 闪烁
+  const LINER_GAP = 0.01
+  const innerZBack = -BODY.d / 2 + BODY.wall + LINER_GAP
   const addLiner = (geo: THREE.BufferGeometry, pos: [number, number, number], rot?: [number, number, number]) => {
     const mesh = new THREE.Mesh(geo, linerMat)
     mesh.position.set(...pos)
@@ -279,10 +297,10 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
     liner.add(mesh)
   }
   addLiner(new THREE.PlaneGeometry(INNER.w, INNER.h), [0, BODY.h / 2, innerZBack], [0, Math.PI, 0])
-  addLiner(new THREE.PlaneGeometry(INNER.d, INNER.h), [-INNER.w / 2, BODY.h / 2, -BODY.d / 2 + BODY.wall + INNER.d / 2], [0, Math.PI / 2, 0])
-  addLiner(new THREE.PlaneGeometry(INNER.d, INNER.h), [INNER.w / 2, BODY.h / 2, -BODY.d / 2 + BODY.wall + INNER.d / 2], [0, -Math.PI / 2, 0])
-  addLiner(new THREE.PlaneGeometry(INNER.w, INNER.d), [0, BODY.h - BODY.wall - 0.001, -BODY.d / 2 + BODY.wall + INNER.d / 2], [Math.PI / 2, 0, 0])
-  addLiner(new THREE.PlaneGeometry(INNER.w, INNER.d), [0, BODY.wall + 0.001, -BODY.d / 2 + BODY.wall + INNER.d / 2], [-Math.PI / 2, 0, 0])
+  addLiner(new THREE.PlaneGeometry(INNER.d, INNER.h), [-INNER.w / 2 + LINER_GAP, BODY.h / 2, -BODY.d / 2 + BODY.wall + INNER.d / 2], [0, Math.PI / 2, 0])
+  addLiner(new THREE.PlaneGeometry(INNER.d, INNER.h), [INNER.w / 2 - LINER_GAP, BODY.h / 2, -BODY.d / 2 + BODY.wall + INNER.d / 2], [0, -Math.PI / 2, 0])
+  addLiner(new THREE.PlaneGeometry(INNER.w, INNER.d), [0, BODY.h - BODY.wall - LINER_GAP, -BODY.d / 2 + BODY.wall + INNER.d / 2], [Math.PI / 2, 0, 0])
+  addLiner(new THREE.PlaneGeometry(INNER.w, INNER.d), [0, BODY.wall + LINER_GAP, -BODY.d / 2 + BODY.wall + INNER.d / 2], [-Math.PI / 2, 0, 0])
 
   // 顶部 LED 灯带，腔内有光源的感觉（点光真开阴影太贵，这里用自发光条 + 一盏弱光）
   const led = new THREE.Mesh(new THREE.BoxGeometry(INNER.w * 0.86, 0.012, 0.05), ledMat)
@@ -296,10 +314,10 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
   // 货架玻璃：卡通版不做真折射（transmission 太贵），用半透明平涂代替
   const glassMat = new THREE.MeshStandardMaterial({
     color: skin.glass,
-    roughness: 0.2,
+    roughness: 1,
     metalness: 0,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.4,
     side: THREE.DoubleSide,
   })
   const addShelf = (y: number) => {
@@ -316,10 +334,10 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
 
   const drawerMat = new THREE.MeshStandardMaterial({
     color: skin.glass,
-    roughness: 0.35,
+    roughness: 1,
     metalness: 0,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.55,
   })
   const drawer = new THREE.Mesh(rounded(INNER.w - 0.06, 0.3, INNER.d - 0.12, 0.03), drawerMat)
   drawer.position.set(0, ZONE_LAYOUT.crisper.shelf + 0.06, -BODY.d / 2 + BODY.wall + (INNER.d - 0.12) / 2 + 0.05)
@@ -332,44 +350,63 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
   }
   const doors: DoorParts[] = []
 
-  const makeDoor = (bottom: number, top: number, label: string, material: THREE.Material): DoorParts => {
+  const makeDoor = (bottom: number, top: number, label: string, material: THREE.Material, dial = false): DoorParts => {
     const height = top - bottom
     const pivot = new THREE.Group()
-    pivot.position.set(-BODY.w / 2 + 0.002, (bottom + top) / 2, BODY.d / 2 + DOOR_THICK / 2)
+    // 门比箱体略宽一点点，盖住前脸接缝，铰链仍留 2mm 缝
+    const width = BODY.w + 0.03
+    pivot.position.set(-BODY.w / 2 - 0.012, (bottom + top) / 2, BODY.d / 2 + DOOR_THICK / 2)
     body.add(pivot)
 
-    const width = BODY.w - 0.006
-    const slab = new THREE.Mesh(rounded(width, height, DOOR_THICK, 0.042), material)
+    // 超厚圆角门板：厚 13cm、圆角 1/2 厚度，是卡通感的主要来源
+    const slab = new THREE.Mesh(rounded(width, height, DOOR_THICK, DOOR_THICK * 0.46), material)
     slab.position.set(width / 2, 0, 0)
     slab.castShadow = true
     slab.receiveShadow = true
     slab.name = label
-    addOutline(slab, outlineMat, [1.012, 1.008, 1])
+    addOutline(slab, outlineMat, [1.008, 1.006, 1])
     pivot.add(slab)
 
-    // 门内衬（开门后看到的浅色内壁）
-    const inner = new THREE.Mesh(new THREE.PlaneGeometry(width - 0.06, height - 0.06), doorLinerMat)
-    inner.position.set(width / 2, 0, -DOOR_THICK / 2 - 0.001)
+    // 门内衬（开门后看到的浅色内壁）：退到门背面以内 8mm，避免和门板共面闪烁
+    const inner = new THREE.Mesh(new THREE.PlaneGeometry(width - 0.08, height - 0.08), doorLinerMat)
+    inner.position.set(width / 2, 0, -DOOR_THICK / 2 + 0.008)
     inner.rotation.y = Math.PI
     pivot.add(inner)
 
-    // 竖向把手：卡通风用圆角短把，颜色跟皮肤走
-    const handle = new THREE.Mesh(rounded(0.07, height * 0.42, 0.07, 0.035), handleMat)
-    handle.position.set(width - 0.1, 0, DOOR_THICK / 2 + 0.04)
+    // 横向胶囊把手：贴在上沿附近，卡通冰箱的标志性造型
+    const handleY = height / 2 - Math.min(0.22, height * 0.24)
+    const handle = new THREE.Mesh(rounded(0.46, 0.11, 0.11, 0.055), handleMat)
+    handle.position.set(0.3, handleY, DOOR_THICK / 2 + 0.048)
     handle.castShadow = true
-    addOutline(handle, outlineMat, [1.08, 1.03, 1.08])
+    addOutline(handle, outlineMat, [1.06, 1.12, 1.12])
     pivot.add(handle)
 
-    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.02, height * 0.42, 0.07), trimMat)
-    bracket.position.set(width - 0.1, 0, DOOR_THICK / 2 + 0.005)
-    pivot.add(bracket)
+    // 两个小支脚把把手架在门上，看起来是"装上去的"
+    for (const dx of [-0.1, 0.1]) {
+      const foot = new THREE.Mesh(rounded(0.06, 0.06, DOOR_THICK / 2, 0.02), trimMat)
+      foot.position.set(0.3 + dx, handleY, DOOR_THICK / 4 + 0.012)
+      pivot.add(foot)
+    }
+
+    // 冷冻门右上角一个小圆纽，像老式冰箱的温控旋钮，造型上更"玩具"
+    if (dial) {
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.035, 32), handleMat)
+      knob.rotation.x = Math.PI / 2
+      knob.position.set(width - 0.26, handleY, DOOR_THICK / 2 + 0.017)
+      knob.castShadow = true
+      pivot.add(knob)
+      const dot = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.042, 24), doorLinerMat)
+      dot.rotation.x = Math.PI / 2
+      dot.position.copy(knob.position)
+      pivot.add(dot)
+    }
 
     doors.push({ pivot, meshes: [slab] })
     return { pivot, meshes: [slab] }
   }
 
   makeDoor(0.012, DOOR_GAP - 0.012, 'main-door', doorMat)
-  makeDoor(DOOR_GAP + 0.012, BODY.h - 0.012, 'freezer-door', accentMat)
+  makeDoor(DOOR_GAP + 0.012, BODY.h - 0.012, 'freezer-door', accentMat, true)
 
   const itemGroup = new THREE.Group()
   body.add(itemGroup)
