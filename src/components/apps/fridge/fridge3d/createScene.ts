@@ -541,7 +541,7 @@ export function createFridgeScene(host: HTMLElement, opts: CreateOptions): Fridg
       if (Math.abs(spinVelocity) > 0.02) {
         orbit.rotation.y += spinVelocity * dt
         spinVelocity *= Math.exp(-4.2 * dt)
-      } else if (!reduceMotion && now - lastInteraction > 2600) {
+      } else if (!reduceMotion && now - lastInteraction > 6000) {
         orbit.rotation.y += dt * 0.16
       }
     }

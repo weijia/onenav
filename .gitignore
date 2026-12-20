@@ -26,3 +26,7 @@ src/version.json
 
 # WorkBuddy project data (memory, caches) — never commit
 .workbuddy/
+
+# 本地测试截图（手机/桌面冒烟测试产物，不入库）
+mobile-*.png
+*-shot-*.png
