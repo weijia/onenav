@@ -7,11 +7,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FridgeCategory, FridgeItem } from '@/lib/fridge-model'
 import type { FridgeSceneHandle, FridgeSceneItem } from './fridge3d/createScene'
+import type { FridgeSkin } from './fridge3d/skins'
 
 interface Props {
   items: FridgeItem[]
   open: boolean
   selectedId?: string | null
+  /** 外观皮肤，切换时只改材质颜色，不重建场景 */
+  skin: FridgeSkin
   onToggle: () => void
   onSelect: (item: FridgeItem) => void
 }
@@ -29,7 +32,7 @@ const CATEGORY_EMOJI: Record<FridgeCategory, string> = {
   other: '📦',
 }
 
-export default function Fridge3D({ items, open, selectedId, onToggle, onSelect }: Props) {
+export default function Fridge3D({ items, open, selectedId, skin, onToggle, onSelect }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const handleRef = useRef<FridgeSceneHandle | null>(null)
   const [ready, setReady] = useState(false)
@@ -63,6 +66,9 @@ export default function Fridge3D({ items, open, selectedId, onToggle, onSelect }
   const itemIndexRef = useRef(itemIndex)
   itemIndexRef.current = itemIndex
 
+  const skinIdRef = useRef(skin.id)
+  skinIdRef.current = skin.id
+
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
@@ -74,6 +80,7 @@ export default function Fridge3D({ items, open, selectedId, onToggle, onSelect }
         if (disposed) return
         handle = createFridgeScene(host, {
           open: openRef.current,
+          skinId: skinIdRef.current,
           onToggle: () => toggleRef.current(),
           onSelect: (id) => {
             const item = itemIndexRef.current.get(id)
@@ -104,8 +111,15 @@ export default function Fridge3D({ items, open, selectedId, onToggle, onSelect }
     handleRef.current?.setOpen(open)
   }, [open])
 
+  useEffect(() => {
+    handleRef.current?.setSkin(skin.id)
+  }, [skin.id])
+
   return (
-    <div className="relative overflow-hidden rounded-3xl border border-white/15 bg-[radial-gradient(120%_90%_at_50%_0%,rgba(56,189,248,0.18),rgba(2,6,23,0.9))] shadow-2xl">
+    <div
+      className="relative overflow-hidden rounded-3xl border border-white/15 shadow-2xl"
+      style={{ background: `radial-gradient(120% 90% at 50% 0%, ${skin.stageFrom}, ${skin.stageTo})` }}
+    >
       <div ref={hostRef} className="h-[380px] w-full sm:h-[520px]" />
 
       {!ready && !failed && (
