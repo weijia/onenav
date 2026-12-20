@@ -26,10 +26,18 @@ import {
 } from 'zen-fs-config'
 import type {
   AppDataGroup,
+  BackendCreateContext,
   DataGroupCandidate as LibDataGroupCandidate,
   DataGroupSource,
   EnsureDataGroupResult as LibEnsureDataGroupResult,
 } from 'zen-fs-config'
+
+/**
+ * 建实例时注入的运行时上下文（zen-fs-config 的 `BackendCreateContext`）。
+ *
+ * 别名只是为了让工厂签名读起来短一点；需要 zen-fs-config ≥ 0.13.10。
+ */
+type BackendCtx = BackendCreateContext
 
 let registered = false
 
@@ -154,7 +162,7 @@ export function registerFsConfigBackends(): void {
 
   // GitHub：与 Gitee 同理，内置工厂的变量式 import 在 Vite 打包后无法解析。用
   // 字面量 import 让 Vite 收进 chunk，并按内置 GitHub 注册的语义覆盖同一 type。
-  registerBackend('GitHub', async (options: Record<string, unknown>) => {
+  registerBackend('GitHub', async (options: Record<string, unknown>, ctx?: BackendCtx) => {
     const mod: any = await import('zen-fs-github')
     const Github = mod?.Github ?? mod?.default
     if (!Github || (typeof Github !== 'function' && typeof Github.create !== 'function')) {
@@ -171,6 +179,9 @@ export function registerFsConfigBackends(): void {
       repo,
       branch: options.branch,
       baseUrl: (options.baseUrl as string) || undefined,
+      // 无进展看门狗要靠它判断「还在推进」；GitHub 后端不认这些字段时会被忽略。
+      onProgress: ctx?.onProgress,
+      signal: ctx?.signal,
     })
 
     // shouldSync: 用 branches/commits 的 tree SHA 判断远端是否变化，避免每轮
@@ -257,7 +268,7 @@ export function registerFsConfigBackends(): void {
   // "Backend package \"zen-fs-gitee\" is not available"。npm install 装上了也没用。
   // 这里用字面量 import('zen-fs-gitee')，让 Vite 把它收成独立 chunk，
   // 再按内置注册的语义（描述符 + wrapZenFSFileSystem）覆盖同一 type。
-  registerBackend('Gitee', async (options: Record<string, unknown>) => {
+  registerBackend('Gitee', async (options: Record<string, unknown>, ctx?: BackendCtx) => {
     const mod: any = await import('zen-fs-gitee')
     const Gitee = mod?.Gitee ?? mod?.default
     // zen-fs-gitee 导出的是后端描述符对象（name/options/isAvailable/create），
@@ -269,6 +280,8 @@ export function registerFsConfigBackends(): void {
     const owner = String(options.owner ?? '')
     const repo = String(options.repo ?? '')
     if (!owner || !repo) throw new Error('Gitee 后端需要 owner 与 repo')
+    // onProgress / signal 必须透传：Gitee 建实例要先拉整棵树、再预载每个文件的内容，
+    // 手机冷缓存下可能跑几分钟 —— 只有一直上报「预载 318/532」，上层才不会把它判死。
     return wrapZenFSFileSystem({
       backend: Gitee,
       token,
@@ -276,6 +289,8 @@ export function registerFsConfigBackends(): void {
       repo,
       branch: options.branch,
       baseUrl: (options.baseUrl as string) || undefined,
+      onProgress: ctx?.onProgress,
+      signal: ctx?.signal,
     })
   }, {
     type: 'Gitee',
