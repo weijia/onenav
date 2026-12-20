@@ -23,6 +23,8 @@ export interface RawLogicalDisk {
   /** 遥测写端把「这次没采到」的分区标成 online:false，容量留着但不计入当前合计 */
   online?: boolean
   lastSeenAt?: string
+  /** 这条容量/剩余是 ufs-nodes 遥测覆盖进来的那次采集时间（毫秒）；文档原值时为空 */
+  telemetryAtMs?: number
 }
 
 export interface RawDisk {
@@ -77,6 +79,8 @@ export interface RawVolume {
     usagePercent?: number
     online?: boolean
     lastSeenAt?: string
+    /** 同 RawLogicalDisk.telemetryAtMs：被遥测覆盖时的采集时间 */
+    telemetryAtMs?: number
   } | null
 }
 
@@ -118,6 +122,8 @@ export interface VolumeNode {
   band: SpaceBand
   /** 这次采集没看到这个卷（拔了 / 没挂载）：记录保留，容量不计入合计 */
   offline: boolean
+  /** 这些容量/剩余由 ufs-nodes 遥测覆盖时，遥测的采集时间（毫秒）；文档原值时不填 */
+  telemetryAtMs?: number
 }
 
 /** 盘带上的一段：分区或卷收成同一种形状，渲染层不用再分叉。 */
@@ -141,6 +147,8 @@ export interface PartitionNode {
   alias: string
   logical?: RawLogicalDisk
   volumes: VolumeNode[]
+  /** 分区的容量/剩余被遥测覆盖时的采集时间（毫秒） */
+  telemetryAtMs?: number
 }
 
 export interface DiskNode {
@@ -168,6 +176,8 @@ export interface DiskNode {
   partitions: PartitionNode[]
   /** 盘符对不上任何逻辑分区的卷 */
   looseVolumes: VolumeNode[]
+  /** 这块盘上任意一条容量来自遥测时，遥测的采集时间（毫秒） */
+  telemetryAtMs?: number
 }
 
 export interface HostNode {
@@ -586,6 +596,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       percent,
       band: freeBand(percent),
       offline: tel.online === false,
+      telemetryAtMs: typeof tel.telemetryAtMs === 'number' ? tel.telemetryAtMs : undefined,
     }
   }
 
@@ -601,6 +612,8 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         alias: aliasOf(p.deviceId),
         logical: p.logical,
         volumes: p.volumes,
+        telemetryAtMs:
+          typeof p.logical?.telemetryAtMs === 'number' ? p.logical.telemetryAtMs : undefined,
       }))
       const segments = diskSegmentsOf({ partitions: nodes, looseVolumes: loose })
       // 只有读到容量的段才进合计：容量没读到不等于「空着」
@@ -608,6 +621,13 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       const sizeBytes = known.reduce((n, seg) => n + seg.sizeBytes, 0)
       const freeBytes = known.reduce((n, seg) => n + seg.freeBytes, 0)
       const percent = freePercentOf({ sizeBytes, freeBytes })
+      // 这块盘上任意一条容量被遥测覆盖过：留最新那次采集时间，盘头据此标「遥测」
+      let telemetryAtMs: number | undefined
+      const noteTelemetry = (at: number | undefined) => {
+        if (typeof at === 'number' && (telemetryAtMs == null || at > telemetryAtMs)) telemetryAtMs = at
+      }
+      for (const p of nodes) noteTelemetry(p.telemetryAtMs)
+      for (const v of loose) noteTelemetry(v.telemetryAtMs)
       return {
         serial: text(disk.serial) || text(disk.diskId) || '（未知 SN）',
         model: text(disk.model),
@@ -627,6 +647,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         segments,
         partitions: nodes,
         looseVolumes: loose,
+        telemetryAtMs,
       }
     })
     disks.sort((a, b) => a.serial.localeCompare(b.serial, undefined, { numeric: true }))

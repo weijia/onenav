@@ -41,8 +41,17 @@ import {
   RsAuthError,
 } from './filebrowser/fetch'
 import FileBrowserSyncPanel from './filebrowser/FileBrowserSyncPanel'
-import { readHostDisksCache, readManifestCache, writeHostDisksCache, writeManifestCache } from './filebrowser/cache'
+import {
+  readHostDisksCache,
+  readManifestCache,
+  readTelemetryCache,
+  writeHostDisksCache,
+  writeManifestCache,
+  writeTelemetryCache,
+} from './filebrowser/cache'
 import { fetchHostDisksDoc } from './filebrowser/hostDisks'
+import { fetchTelemetryHosts, parseTelemetryHosts, type TelemetryHost } from './filebrowser/telemetry'
+import { applyTelemetryOverlay } from './filebrowser/telemetryOverlay'
 import {
   buildDiskTree,
   freeBand,
@@ -133,6 +142,9 @@ export default function FileBrowserApp() {
   const [hostDisksDoc, setHostDisksDoc] = useState<Record<string, unknown> | null>(null)
   const [hostDisksAt, setHostDisksAt] = useState<number | null>(null)
   const [hostDisksError, setHostDisksError] = useState('')
+  // ufs-nodes 遥测：每台主机自己持续上报的卷容量/剩余，比文档更新时盖到磁盘视图上。
+  const [telemetryHosts, setTelemetryHosts] = useState<TelemetryHost[]>([])
+  const [telemetryError, setTelemetryError] = useState('')
   // 磁盘视图的画法只记本机（跟目录树的展开状态一样，属于个人视图偏好，不随同步组走）。
   const [diskMode, setDiskMode] = useState<DiskViewMode>(readDiskViewMode)
 
@@ -203,17 +215,31 @@ export default function FileBrowserApp() {
     }
   }, [])
 
+  // 读 ufs-nodes 遥测：每台主机的卷容量/剩余。跟磁盘文档一样单独拉、不阻塞渲染；
+  // 读不到就回退成「只用文档里的数字」，并在磁盘视图顶部说明原因。
+  const loadTelemetry = useCallback(async () => {
+    const res = await fetchTelemetryHosts()
+    if (res.hosts.length) setTelemetryHosts(res.hosts)
+    setTelemetryError(res.error)
+    if (!res.error) void writeTelemetryCache(res.raws)
+  }, [])
+
   const load = useCallback(async () => {
     setErrorMsg('')
     setErrorCode('')
     // 先画本机缓存，别空等同步组连接（冷启动连组 + 首轮同步实测常要 10–30s）。
     let showedCache = false
     try {
-      const [cached, cachedDisks] = await Promise.all([readManifestCache(), readHostDisksCache()])
+      const [cached, cachedDisks, cachedTelemetry] = await Promise.all([
+        readManifestCache(),
+        readHostDisksCache(),
+        readTelemetryCache(),
+      ])
       if (cachedDisks) {
         setHostDisksDoc(cachedDisks.doc)
         setHostDisksAt(cachedDisks.at)
       }
+      if (cachedTelemetry) setTelemetryHosts(parseTelemetryHosts(cachedTelemetry.raws))
       if (cached) {
         const ms = normalizeManifests(cached.raws as RawManifest[])
         if (ms.length) {
@@ -234,8 +260,9 @@ export default function FileBrowserApp() {
       setCacheAt(null)
       // 读成功才刷新缓存；写失败不影响浏览
       void writeManifestCache(raws)
-      // 数据组此时已就绪，顺手把主机磁盘文档拉一遍（不 await，避免拖慢目录树）
+      // 数据组此时已就绪，顺手把主机磁盘文档和 ufs-nodes 遥测各拉一遍（不 await，避免拖慢目录树）
       void loadHostDisks()
+      void loadTelemetry()
       // 并发加载每台主机每个驱动的深挖标记与用户标签（按卷身份命名空间）。
       const marks: Record<string, Set<string>> = {}
       const tags: Record<string, Record<string, string[]>> = {}
@@ -282,7 +309,7 @@ export default function FileBrowserApp() {
       // 有缓存时继续显示缓存内容，只在顶部提示「未连上/读取失败」，不整页报错。
       if (!showedCache) setState('error')
     }
-  }, [loadHostDisks])
+  }, [loadHostDisks, loadTelemetry])
 
   // 切换某目录的深挖标记并写回 RS（按卷身份命名空间去重）。
   const toggleMark = useCallback((key: string, path: string) => {
@@ -396,10 +423,16 @@ export default function FileBrowserApp() {
     [manifests],
   )
 
-  // 磁盘视图模型：主机磁盘文档 × 目录清单（按 volumeId 把清单里该卷的目录树挂到卷节点下）。
+  // 遥测覆盖：只盖「遥测比文档新」的那部分卷容量，其余（型号 / 健康 / SN / 目录树）全用文档。
+  const overlayed = useMemo(
+    () => applyTelemetryOverlay(hostDisksDoc as Parameters<typeof applyTelemetryOverlay>[0], telemetryHosts),
+    [hostDisksDoc, telemetryHosts],
+  )
+
+  // 磁盘视图模型：主机磁盘文档（已被更新遥测覆盖）× 目录清单（按 volumeId 把清单里该卷的目录树挂到卷节点下）。
   const diskTree = useMemo(
-    () => buildDiskTree(hostDisksDoc as Parameters<typeof buildDiskTree>[0], manifests),
-    [hostDisksDoc, manifests],
+    () => buildDiskTree(overlayed.doc as Parameters<typeof buildDiskTree>[0], manifests),
+    [overlayed, manifests],
   )
 
   // 全部已用过的用户标签（用于编辑弹窗的「建议已有标签」）。
@@ -665,6 +698,26 @@ export default function FileBrowserApp() {
               )}
               {hostDisksAt !== null && (
                 <span className="text-white/30">读取于 {formatClock(hostDisksAt)}</span>
+              )}
+              {telemetryHosts.length > 0 && overlayed.stats.newestAtMs !== null && (
+                <span
+                  className="text-sky-200/55"
+                  title="ufs-nodes 遥测（每台主机自己上报的卷容量）：只覆盖比文档更新的那份数字，型号 / SMART / SN / 目录树仍用文档"
+                >
+                  遥测 {formatClock(overlayed.stats.newestAtMs)} 覆盖 {overlayed.stats.hosts} 台 ·{' '}
+                  {overlayed.stats.entries} 条容量
+                </span>
+              )}
+              {telemetryHosts.length > 0 && overlayed.stats.newestAtMs === null && (
+                <span className="text-white/30" title="读到了遥测，但这几份都不比文档新，容量仍按文档显示">
+                  遥测不比文档新，未覆盖
+                </span>
+              )}
+              {telemetryError && (
+                <span className="text-amber-300/70 flex items-center gap-1">
+                  <FileWarning className="w-3 h-3" />
+                  {telemetryHosts.length ? `遥测读取失败，沿用上次：${telemetryError}` : `遥测读取失败，容量按文档显示：${telemetryError}`}
+                </span>
               )}
               {hostDisksError && (
                 <span className="text-amber-300/80 flex items-center gap-1">
@@ -1815,6 +1868,11 @@ function DiskBandCard({
         <span className="text-white/45 text-[11px] font-mono shrink-0">{num}</span>
         <span className="font-mono text-[13px] text-white/80 truncate">{disk.serial}</span>
         {disk.manual ? <DiskChip>手建</DiskChip> : <DiskChip>磁盘</DiskChip>}
+        {disk.telemetryAtMs != null && (
+          <DiskChip tone="sky" title={`这块盘的容量/剩余取自 ${new Date(disk.telemetryAtMs).toLocaleString('zh-CN')} 的 ufs-nodes 遥测`}>
+            遥测
+          </DiskChip>
+        )}
         {disk.health && (
           <DiskChip tone={/good|ok|healthy|pass|正常/i.test(disk.health) ? 'emerald' : 'amber'}>
             SMART {disk.health}
@@ -1911,6 +1969,14 @@ function HostDiskCard({
                     {percentText(disk.sizeBytes, disk.percent)}
                   </span>
                   <SpaceBar percent={disk.percent} band={disk.band} />
+                  {disk.telemetryAtMs != null && (
+                    <DiskChip
+                      tone="sky"
+                      title={`这块盘的容量/剩余取自 ${new Date(disk.telemetryAtMs).toLocaleString('zh-CN')} 的 ufs-nodes 遥测`}
+                    >
+                      遥测
+                    </DiskChip>
+                  )}
                   <span className="text-white/35 text-[11px]">{disk.partitions.length} 个分区</span>
                 </>
               }
