@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyTelemetryOverlay } from './telemetryOverlay'
+import { buildDiskTree, gbToBytes } from './diskTree'
 import { parseTelemetryHost, parseTelemetryHosts, parseTimeMs } from './telemetry'
 import type { HostDisksDoc } from './diskTree'
 /** 一份真实结构的主机明细遥测（字段名照 ufs-nodes 上报的原文，大小写不归一）。 */
@@ -165,14 +166,81 @@ describe('applyTelemetryOverlay', () => {
     expect(logical.usagePercent).toBe(98.15)
   })
 
-  it('对不上的主机（uuid 不同）不动，也不按主机名猜', () => {
+  it('uuid 对不上：不并进同名主机，但按遥测现搭一台（骨架兜底）', () => {
     const raw = hostRaw({
       host_info: { device_uuid: 'OTHER-UUID', hostname: 'LAPTOP', device_name: 'LAPTOP' },
     })
     const doc = baseDoc()
     const { doc: next, stats } = applyTelemetryOverlay(doc, parseTelemetryHosts([raw]))
-    expect(next).toBe(doc)
+    // 文档里那台 LAPTOP 一个字都没被改（容量还是旧快照）
+    expect(next.hosts![0]).toEqual(doc.hosts![0])
+    expect(doc.hosts![0].disks![0].logicalDisks![0].freeSpaceGB).toBe(8.8)
+    expect(next.hosts![0].telemetryOnly).toBeUndefined()
+    // 多出来的是另一台，整台只有遥测
+    expect(next.hosts).toHaveLength(2)
+    const synth = next.hosts![1]
+    expect(synth).toMatchObject({ hostId: 'other-uuid', hostname: 'LAPTOP', telemetryOnly: true })
+    expect(synth.disks).toHaveLength(1)
+    expect(synth.disks![0]).toMatchObject({ telemetryOnly: true, diskId: '遥测汇总' })
+    expect(synth.disks![0].logicalDisks!.map((l) => l.deviceId)).toEqual(['C:', 'D:'])
     expect(stats.unmatchedHosts).toBe(1)
+    expect(stats.synthesizedHosts).toBe(1)
+    expect(stats.synthesizedVolumes).toBe(2)
+  })
+
+  it('文档里一台主机都没有：整页按遥测现搭，磁盘视图能出主机 / 盘 / 分区', () => {
+    const { doc, stats } = applyTelemetryOverlay(null, parseTelemetryHosts([hostRaw()]))
+    expect(doc.hosts).toHaveLength(1)
+    expect(doc.volumes).toHaveLength(2)
+    expect(stats.synthesizedHosts).toBe(1)
+
+    const tree = buildDiskTree(doc, [])
+    expect(tree.hosts).toHaveLength(1)
+    expect(tree.hosts[0]).toMatchObject({ name: 'LAPTOP', telemetryOnly: true })
+    const disk = tree.hosts[0].disks[0]
+    expect(disk).toMatchObject({ serial: '遥测汇总', telemetryOnly: true, hasSmart: false })
+    expect(disk.partitions.map((p) => p.deviceId)).toEqual(['C:', 'D:'])
+    // 分区挂上了现补的卷记录（容量来自遥测，没有清单目录树）
+    expect(disk.partitions[0].volumes).toHaveLength(1)
+    expect(disk.partitions[0].volumes[0].telemetryOnly).toBe(true)
+    expect(disk.sizeBytes).toBe(gbToBytes(475.23) + gbToBytes(100))
+  })
+
+  it('文档只登记了主机名（没有任何磁盘）：现搭一块汇总盘，不落进「无磁盘信息的主机」', () => {
+    const doc = baseDoc({
+      hosts: [{ hostId: 'aaaabbbb-1111-2222-3333-444455556666', hostname: 'LAPTOP' }],
+      volumes: [],
+    })
+    const { doc: next, stats } = applyTelemetryOverlay(doc, parseTelemetryHosts([hostRaw()]))
+    expect(next.hosts![0].disks).toHaveLength(1)
+    expect(next.hosts![0].disks![0].telemetryOnly).toBe(true)
+    expect(next.hosts![0].telemetryOnly).toBeUndefined()
+    expect(stats.synthesizedVolumes).toBe(2)
+    const tree = buildDiskTree(next, [])
+    expect(tree.hosts).toHaveLength(1)
+    expect(tree.emptyHosts).toHaveLength(0)
+  })
+
+  it('文档这台主机有盘、遥测多出一个盘符：补成「未归属的卷」，已登记的分区一条不重复', () => {
+    const raw = hostRaw({
+      logical_disks: [
+        { DeviceID: 'C:', SizeGB: 475.23, FreeSpaceGB: 52.69, UsagePercent: 88.91 },
+        { DeviceID: 'D:', SizeGB: 100, FreeSpaceGB: 10, UsagePercent: 90 },
+        { DeviceID: 'E:', VolumeName: 'Backup', SizeGB: 2000, FreeSpaceGB: 1800, UsagePercent: 10 },
+      ],
+    })
+    const { doc: next, stats } = applyTelemetryOverlay(baseDoc(), parseTelemetryHosts([raw]))
+    // 文档的盘与两分区原样，E: 不塞进那块盘
+    expect(next.hosts![0].disks).toHaveLength(1)
+    expect(next.hosts![0].disks![0].logicalDisks!.map((l) => l.deviceId)).toEqual(['C:', 'D:'])
+    expect(next.hosts![0].unassigned).toHaveLength(1)
+    expect(stats.synthesizedVolumes).toBe(1)
+    const tree = buildDiskTree(next, [])
+    const host = tree.hosts[0]
+    expect(host.disks).toHaveLength(1)
+    expect(host.disks[0].partitions.map((p) => p.deviceId)).toEqual(['C:', 'D:'])
+    expect(host.unassigned.map((v) => v.drive)).toEqual(['E:'])
+    expect(host.unassigned[0].telemetryOnly).toBe(true)
   })
 
   it('没有盘符的卷（openlist-*）不动', () => {

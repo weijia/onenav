@@ -227,6 +227,9 @@ export default function FileBrowserApp() {
   const load = useCallback(async () => {
     setErrorMsg('')
     setErrorCode('')
+    // 遥测走的是 onenav 自己的 RemoteStorage，不依赖数据同步组：先拉它，
+    // 这样即使数据组没连上（目录清单读不出来），磁盘视图也能按遥测现搭骨架。
+    void loadTelemetry()
     // 先画本机缓存，别空等同步组连接（冷启动连组 + 首轮同步实测常要 10–30s）。
     let showedCache = false
     try {
@@ -260,9 +263,9 @@ export default function FileBrowserApp() {
       setCacheAt(null)
       // 读成功才刷新缓存；写失败不影响浏览
       void writeManifestCache(raws)
-      // 数据组此时已就绪，顺手把主机磁盘文档和 ufs-nodes 遥测各拉一遍（不 await，避免拖慢目录树）
+      // 数据组此时已就绪，顺手把主机磁盘文档拉一遍（不 await，避免拖慢目录树）；
+      // 遥测在 load 开头就已经拉过，不在这里重复。
       void loadHostDisks()
-      void loadTelemetry()
       // 并发加载每台主机每个驱动的深挖标记与用户标签（按卷身份命名空间）。
       const marks: Record<string, Set<string>> = {}
       const tags: Record<string, Record<string, string[]>> = {}
@@ -434,6 +437,10 @@ export default function FileBrowserApp() {
     () => buildDiskTree(overlayed.doc as Parameters<typeof buildDiskTree>[0], manifests),
     [overlayed, manifests],
   )
+
+  // 有内容就画磁盘视图：文档缺失但遥测现搭出了骨架时也要画（否则手机上永远是「还没有文档」）
+  const hasDiskContent =
+    !!hostDisksDoc || diskTree.stats.hosts > 0 || diskTree.orphanVolumes.length > 0 || diskTree.unregistered.length > 0
 
   // 全部已用过的用户标签（用于编辑弹窗的「建议已有标签」）。
   const allUserTags = useMemo(() => {
@@ -654,7 +661,7 @@ export default function FileBrowserApp() {
       )}
 
       {view === 'disk' &&
-        (hostDisksDoc ? (
+        (hasDiskContent ? (
           <>
             <div className="flex items-center gap-3 flex-wrap text-xs">
               <span className="text-white/45">{diskTree.stats.hosts} 台主机</span>
@@ -713,6 +720,14 @@ export default function FileBrowserApp() {
                   遥测不比文档新，未覆盖
                 </span>
               )}
+              {overlayed.stats.synthesizedHosts > 0 && (
+                <span
+                  className="text-sky-200/55"
+                  title="这些主机 / 卷在文档里没有扫描记录，骨架是按 ufs-nodes 遥测现搭的：只有卷容量，没有 SN / 型号 / SMART / 目录树"
+                >
+                  遥测现搭 {overlayed.stats.synthesizedHosts} 台 · {overlayed.stats.synthesizedVolumes} 条记录
+                </span>
+              )}
               {telemetryError && (
                 <span className="text-amber-300/70 flex items-center gap-1">
                   <FileWarning className="w-3 h-3" />
@@ -743,10 +758,11 @@ export default function FileBrowserApp() {
         ) : (
           <div className="rounded-xl bg-white/5 border border-white/10 p-6 text-center space-y-3">
             <HardDrive className="w-8 h-8 text-white/40 mx-auto" />
-            <div className="text-white/70">数据组里还没有主机磁盘文档</div>
+            <div className="text-white/70">磁盘视图里还没有主机 / 磁盘记录</div>
             <div className="text-white/40 text-xs leading-relaxed">
-              `host-disks/host-disks.v2.json` 由 zip-browser 的「主机磁盘」视图扫描本机后写回；
-              在那边点一次读取/写回，这里刷新即可按「主机 → 磁盘 → 分区 → 卷」浏览。
+              主机骨架来自数据组的 `host-disks/host-disks.v2.json`（zip-browser 的「主机磁盘」扫描后写回），
+              缺的部分按 ufs-nodes 遥测（`{'{device_uuid}'}_disks.json`）现搭；现在两边都没读到。
+              在 PC 上打开 zip-browser 的「主机磁盘」点一次读取/写回，或在设备上报一次遥测，这里刷新即可。
               {hostDisksError && <div className="text-amber-300/70 mt-2">{hostDisksError}</div>}
             </div>
             <button
@@ -1636,10 +1652,19 @@ function VolumeLevelRow({
       expandable={childCount > 0}
       collapseSignal={collapseSignal}
       forceOpenSignal={forceOpenSignal}
-      title={<span className="font-mono text-[13px]">{node.alias || node.volumeId}</span>}
+      title={
+        <span className="font-mono text-[13px]">
+          {node.alias || (node.telemetryOnly ? node.drive || '卷' : node.volumeId)}
+        </span>
+      }
       subtitle={
         <span className="flex items-center gap-1.5 min-w-0 overflow-hidden text-white/40 text-xs">
           {node.alias && <DiskChip tone="amber">别名 {node.alias}</DiskChip>}
+          {node.telemetryOnly && (
+            <DiskChip tone="sky" title="文档里没有这条卷记录，按 ufs-nodes 遥测现补：只有容量">
+              仅遥测
+            </DiskChip>
+          )}
           {node.drive && <span className="shrink-0">{node.drive}</span>}
           {node.offline && <DiskChip tone="amber">离线</DiskChip>}
           <span className="min-w-0 truncate">{spaceText(node.sizeBytes, node.freeBytes, node.percent)}</span>
@@ -1867,7 +1892,15 @@ function DiskBandCard({
       <div className="flex items-center gap-2 min-w-0 flex-wrap">
         <span className="text-white/45 text-[11px] font-mono shrink-0">{num}</span>
         <span className="font-mono text-[13px] text-white/80 truncate">{disk.serial}</span>
-        {disk.manual ? <DiskChip>手建</DiskChip> : <DiskChip>磁盘</DiskChip>}
+        {disk.telemetryOnly ? (
+          <DiskChip tone="sky" title="文档里没有这块盘的扫描记录，按遥测上报的逻辑卷现搭：无 SN / 型号 / SMART">
+            遥测汇总
+          </DiskChip>
+        ) : disk.manual ? (
+          <DiskChip>手建</DiskChip>
+        ) : (
+          <DiskChip>磁盘</DiskChip>
+        )}
         {disk.telemetryAtMs != null && (
           <DiskChip tone="sky" title={`这块盘的容量/剩余取自 ${new Date(disk.telemetryAtMs).toLocaleString('zh-CN')} 的 ufs-nodes 遥测`}>
             遥测
@@ -1917,6 +1950,14 @@ function HostDiskCard({
           <span className="text-white/35 text-xs shrink-0">· {host.deviceName}</span>
         )}
         {host.local && <DiskChip tone="emerald">本机</DiskChip>}
+        {host.telemetryOnly && (
+          <DiskChip
+            tone="sky"
+            title="文档里没有这台主机的扫描记录，骨架是按 ufs-nodes 遥测现搭的：只有卷容量，没有 SN / 型号 / SMART"
+          >
+            仅遥测
+          </DiskChip>
+        )}
         <span className="ml-auto shrink-0 text-white/35 text-xs">
           {host.disks.length} 块磁盘 · {volumeCount} 个卷
         </span>
@@ -1969,6 +2010,11 @@ function HostDiskCard({
                     {percentText(disk.sizeBytes, disk.percent)}
                   </span>
                   <SpaceBar percent={disk.percent} band={disk.band} />
+                  {disk.telemetryOnly && (
+                    <DiskChip tone="sky" title="文档里没有这块盘的扫描记录，按遥测上报的逻辑卷现搭">
+                      遥测汇总
+                    </DiskChip>
+                  )}
                   {disk.telemetryAtMs != null && (
                     <DiskChip
                       tone="sky"

@@ -42,6 +42,11 @@ export interface RawDisk {
   interfaceType?: string
   /** 人工指定的盘（没有遥测明细，容量都是手填的） */
   manual?: boolean
+  /**
+   * 这块盘是「用遥测现搭的骨架」：文档里没有这块盘的扫描记录，
+   * 只为把该主机的卷容量显示出来，没有 SN / 型号 / SMART。
+   */
+  telemetryOnly?: boolean
   logicalDisks?: RawLogicalDisk[]
   /** 挂在盘下的卷：字符串 volumeId 或 { volumeId } 对象 */
   volumes?: Array<string | { volumeId?: string }>
@@ -53,6 +58,8 @@ export interface RawHost {
   deviceName?: string
   deviceUuid?: string
   local?: boolean
+  /** 这台主机整台都是遥测现搭的（文档里没有它的扫描记录） */
+  telemetryOnly?: boolean
   disks?: RawDisk[]
   unassigned?: string[]
 }
@@ -67,6 +74,8 @@ export interface RawVolume {
   manualSerial?: string
   derivedSerial?: string
   localVolumeId?: string | null
+  /** 这条卷记录是遥测现补的（文档里没有）：只有容量，没有清单侧的文件数/匹配方式 */
+  telemetryOnly?: boolean
   telemetry?: {
     serial?: string
     deviceId?: string
@@ -124,6 +133,8 @@ export interface VolumeNode {
   offline: boolean
   /** 这些容量/剩余由 ufs-nodes 遥测覆盖时，遥测的采集时间（毫秒）；文档原值时不填 */
   telemetryAtMs?: number
+  /** 这条卷是遥测现补的（文档里没有） */
+  telemetryOnly?: boolean
 }
 
 /** 盘带上的一段：分区或卷收成同一种形状，渲染层不用再分叉。 */
@@ -178,6 +189,8 @@ export interface DiskNode {
   looseVolumes: VolumeNode[]
   /** 这块盘上任意一条容量来自遥测时，遥测的采集时间（毫秒） */
   telemetryAtMs?: number
+  /** 这块盘是遥测现搭的骨架（文档里没有扫描记录，无 SN / SMART） */
+  telemetryOnly: boolean
 }
 
 export interface HostNode {
@@ -186,6 +199,8 @@ export interface HostNode {
   name: string
   deviceName: string
   local: boolean
+  /** 这台主机整台都是遥测现搭的（文档里没有它的扫描记录） */
+  telemetryOnly: boolean
   disks: DiskNode[]
   /** 挂在这台主机、但没匹配到磁盘的卷 */
   unassigned: VolumeNode[]
@@ -597,6 +612,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       band: freeBand(percent),
       offline: tel.online === false,
       telemetryAtMs: typeof tel.telemetryAtMs === 'number' ? tel.telemetryAtMs : undefined,
+      telemetryOnly: rec?.telemetryOnly === true,
     }
   }
 
@@ -648,6 +664,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         partitions: nodes,
         looseVolumes: loose,
         telemetryAtMs,
+        telemetryOnly: disk.telemetryOnly === true,
       }
     })
     disks.sort((a, b) => a.serial.localeCompare(b.serial, undefined, { numeric: true }))
@@ -655,7 +672,15 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       .map((id) => makeVolume(id, name))
       .filter((v): v is VolumeNode => !!v)
       .sort((a, b) => a.volumeId.localeCompare(b.volumeId, undefined, { numeric: true }))
-    return { hostId: hostKey, name, deviceName: text(host.deviceName), local: host.local === true, disks, unassigned }
+    return {
+      hostId: hostKey,
+      name,
+      deviceName: text(host.deviceName),
+      local: host.local === true,
+      telemetryOnly: host.telemetryOnly === true,
+      disks,
+      unassigned,
+    }
   })
   allHosts.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   // 文档里那些只登记了主机名、没有任何磁盘/卷信息的（多为手机/旁路由），
