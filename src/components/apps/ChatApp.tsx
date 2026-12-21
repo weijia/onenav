@@ -405,6 +405,8 @@ export default function ChatApp() {
   const activeRoom = rooms.find((r) => r.id === roomId) ?? null
   const roomLocked = activeRoom?.status === 'locked'
   const canLock = Boolean(identity?.kind === 'user' && backend.capabilities().canLock && backend.setRoomLock)
+  /** 管理员：后端会返回全部房间，并允许在任意房间发言 */
+  const isAdmin = identity?.kind === 'user' && (identity.isAdmin === true || identity.role === 'admin')
 
   const handleToggleLock = async () => {
     if (!session || !roomId || !backend.setRoomLock) return
@@ -439,6 +441,11 @@ export default function ChatApp() {
         {identity && (
           <span className="ml-1 px-1.5 py-0.5 rounded bg-white/10 text-white/70">
             {identity.kind === 'guest' ? `访客 · ${identity.nickname}` : identity.username}
+          </span>
+        )}
+        {isAdmin && (
+          <span className="px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200/90" title="管理员：可见全部房间，可在任意房间发言">
+            管理员
           </span>
         )}
         {phase === 'chat' && roomLocked && (
@@ -619,8 +626,11 @@ export default function ChatApp() {
 
       {phase === 'chat' && (
         <>
-          {rooms.length > 1 && (
-            <div className="px-4 py-2 flex gap-2 overflow-x-auto border-b border-white/10 shrink-0">
+          {(rooms.length > 1 || isAdmin) && (
+            <div className="px-4 py-2 flex items-center gap-2 overflow-x-auto border-b border-white/10 shrink-0">
+              {isAdmin && (
+                <span className="text-[11px] text-white/35 whitespace-nowrap">全部房间（{rooms.length}）</span>
+              )}
               {rooms.map((room) => (
                 <button
                   key={room.id}

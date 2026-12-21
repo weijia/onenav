@@ -12,6 +12,10 @@ export interface ChatUserIdentity {
   kind: 'user'
   id: string
   username: string
+  /** 服务端角色；admin 可看到并进入所有房间 */
+  role?: string
+  /** 是否管理员（后端算好的便捷标记） */
+  isAdmin?: boolean
 }
 
 export interface ChatGuestIdentity {
