@@ -27,6 +27,7 @@ import {
   type ChatSession,
 } from '@/lib/chat/types'
 import { resolveChatBackend, listChatBackends } from '@/lib/chat/registry'
+import { copyToClipboard, messageCopyText } from '@/lib/chat/clipboard'
 import {
   DEFAULT_CHAT_CONFIG,
   getVisitorId,
@@ -82,6 +83,9 @@ export default function ChatApp() {
   const [newRoomName, setNewRoomName] = useState('')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  // 单条消息的复制反馈：{id, text}，1.6 秒后自动收回
+  const [copyTip, setCopyTip] = useState<{ id: string; text: string } | null>(null)
+  const copyTipTimerRef = useRef<number | null>(null)
   const [uploading, setUploading] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportFrom, setExportFrom] = useState('')
@@ -274,6 +278,25 @@ export default function ChatApp() {
       setSending(false)
     }
   }
+
+  /** 复制单条消息的文本（媒体消息没有文字时退回它的链接） */
+  const handleCopyMessage = useCallback(async (m: ChatMessage) => {
+    const text = messageCopyText(m)
+    if (!text) return
+    const ok = await copyToClipboard(text)
+    setCopyTip({ id: m.id, text: ok ? '已复制' : '复制失败' })
+    if (copyTipTimerRef.current !== null) window.clearTimeout(copyTipTimerRef.current)
+    copyTipTimerRef.current = window.setTimeout(() => {
+      setCopyTip(null)
+      copyTipTimerRef.current = null
+    }, 1600)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (copyTipTimerRef.current !== null) window.clearTimeout(copyTipTimerRef.current)
+    }
+  }, [])
 
   /** 图片/视频/语音：选中文件后直接上传 + 发送，草稿里已输入的文字作为说明 */
   const handlePickMedia = async (file: File | null) => {
@@ -843,7 +866,25 @@ export default function ChatApp() {
                       </audio>
                     )}
                     {m.content && <div className="whitespace-pre-wrap break-words">{m.content}</div>}
-                    <div className="text-[10px] text-white/30 mt-1 text-right">{formatTime(m.createdAt)}</div>
+                    <div className="flex items-center gap-2 mt-1">
+                      {messageCopyText(m) !== '' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyMessage(m)}
+                          title="复制这条消息"
+                          className={`text-[10px] leading-none transition px-1.5 py-1 -ml-1 rounded hover:bg-white/5 ${
+                            copyTip?.id === m.id
+                              ? copyTip.text === '已复制'
+                                ? 'text-emerald-300/80'
+                                : 'text-rose-300/80'
+                              : 'text-white/25 hover:text-white/70 active:text-white/85'
+                          }`}
+                        >
+                          {copyTip?.id === m.id ? copyTip.text : '复制'}
+                        </button>
+                      )}
+                      <span className="text-[10px] text-white/30 ml-auto">{formatTime(m.createdAt)}</span>
+                    </div>
                   </div>
                 </div>
               )
