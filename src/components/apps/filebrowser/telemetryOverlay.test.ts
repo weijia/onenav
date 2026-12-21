@@ -274,3 +274,164 @@ describe('applyTelemetryOverlay', () => {
     expect(applyTelemetryOverlay(baseDoc(), []).doc.generatedAt).toBe('2026-11-23T08:59:00.000Z')
   })
 })
+
+describe('applyTelemetryOverlay · 按真实盘分组', () => {
+  const PHYS0 = {
+    DeviceID: '\\\\.\\PHYSICALDRIVE0',
+    Model: 'WDC PC SN730',
+    SerialNumber: '001B_448B_48B6_F5C2.',
+    SizeGB: 476.94,
+    InterfaceType: 'NVMe',
+    MediaType: 'SSD',
+    Partitions: 2,
+  }
+  const PHYS1 = {
+    DeviceID: '\\\\.\\PHYSICALDRIVE1',
+    Model: 'Samsung PSSD T7',
+    SerialNumber: 'S6PENX0T',
+    SizeGB: 931.51,
+    InterfaceType: 'USB',
+    MediaType: 'SSD',
+    Partitions: 1,
+  }
+
+  it('遥测带 physical_disks：一块盘一张卡，卷按 mapping 归到各自的盘', () => {
+    const raw = hostRaw({
+      physical_disks: [PHYS0, PHYS1],
+      logical_disks: [
+        { DeviceID: 'C:', VolumeName: 'Windows', SizeGB: 475.23, FreeSpaceGB: 52.69, UsagePercent: 88.91, DriveType: 3 },
+        { DeviceID: 'D:', VolumeName: 'Data', SizeGB: 931.51, FreeSpaceGB: 500, UsagePercent: 46, DriveType: 3 },
+      ],
+      disk_partition_mappings: [
+        { PhysicalDisk: PHYS0.DeviceID, PhysicalDiskSerial: PHYS0.SerialNumber, LogicalDisk: 'C:' },
+        { PhysicalDisk: PHYS1.DeviceID, PhysicalDiskSerial: PHYS1.SerialNumber, LogicalDisk: 'D:' },
+      ],
+    })
+    const { doc, stats } = applyTelemetryOverlay(null, parseTelemetryHosts([raw]))
+    const disks = doc.hosts![0].disks!
+    expect(disks).toHaveLength(2)
+    expect(disks.map((d) => d.diskId)).toEqual([PHYS0.SerialNumber, PHYS1.SerialNumber])
+    expect(disks[0]).toMatchObject({ model: 'WDC PC SN730', telemetryOnly: true, hasSmart: false })
+    expect(disks[0].capacity).toBe('477 GB')
+    expect(disks.map((d) => (d.logicalDisks || []).map((l) => l.deviceId))).toEqual([['C:'], ['D:']])
+    expect(stats.synthesizedDisks).toBe(2)
+    expect(stats.synthesizedNets).toBe(0)
+
+    const tree = buildDiskTree(doc, [])
+    expect(tree.hosts[0].disks.map((d) => d.partitions.map((p) => p.deviceId))).toEqual([['C:'], ['D:']])
+    expect(tree.hosts[0].disks[0].sizeBytes).toBe(gbToBytes(475.23))
+    expect(tree.hosts[0].disks[1].sizeBytes).toBe(gbToBytes(931.51))
+  })
+
+  it('网络盘（DriveType=4 / UNC）单列，不并进任何物理盘、也不进「未归属」', () => {
+    const raw = hostRaw({
+      physical_disks: [PHYS0],
+      logical_disks: [
+        { DeviceID: 'C:', VolumeName: 'Windows', SizeGB: 475.23, FreeSpaceGB: 52.69, DriveType: 3 },
+        { DeviceID: 'O:', VolumeName: 'TeraCloud', SizeGB: 1048576, FreeSpaceGB: 1000, DriveType: 4 },
+        { DeviceID: '\\\\Richard\\D', VolumeName: 'share', SizeGB: 2000, FreeSpaceGB: 100 },
+      ],
+      disk_partition_mappings: [
+        { PhysicalDiskSerial: PHYS0.SerialNumber, LogicalDisk: 'C:' },
+        // 采集端就算把网络盘也映射进物理盘，也不认
+        { PhysicalDiskSerial: PHYS0.SerialNumber, LogicalDisk: 'O:' },
+      ],
+    })
+    const { doc, stats } = applyTelemetryOverlay(null, parseTelemetryHosts([raw]))
+    const host = doc.hosts![0]
+    expect(host.disks).toHaveLength(1)
+    expect(host.disks![0].logicalDisks!.map((l) => l.deviceId)).toEqual(['C:'])
+    expect(host.unassigned).toHaveLength(0)
+    expect(host.nets).toHaveLength(2)
+    expect(stats.synthesizedDisks).toBe(1)
+    expect(stats.synthesizedNets).toBe(2)
+    // 网络盘的卷记录带 network 标记
+    const nets = doc.volumes!.filter((v) => v.network)
+    expect(nets).toHaveLength(2)
+
+    const tree = buildDiskTree(doc, [])
+    const node = tree.hosts[0]
+    expect(node.disks[0].partitions.map((p) => p.deviceId)).toEqual(['C:'])
+    // nets 组按卷 ID 排序
+    expect(node.nets.map((v) => v.drive)).toEqual(['\\\\Richard\\D', 'O:'])
+    expect(node.nets.every((v) => v.network === true)).toBe(true)
+    expect(node.unassigned).toHaveLength(0)
+    // 整页容量合计只算真盘
+    expect(node.disks[0].sizeBytes).toBe(gbToBytes(475.23))
+  })
+
+  it('文档里有这块盘、缺这个盘符：补到那块盘上，不落进「未归属」', () => {
+    const raw = hostRaw({
+      physical_disks: [PHYS0],
+      logical_disks: [
+        { DeviceID: 'C:', SizeGB: 475.23, FreeSpaceGB: 52.69, UsagePercent: 88.91 },
+        { DeviceID: 'D:', SizeGB: 100, FreeSpaceGB: 10, UsagePercent: 90 },
+        { DeviceID: 'F:', VolumeName: 'Games', SizeGB: 1000, FreeSpaceGB: 200, UsagePercent: 80 },
+      ],
+      disk_partition_mappings: [{ PhysicalDiskSerial: 'SN-1', LogicalDisk: 'F:' }],
+    })
+    const { doc, stats } = applyTelemetryOverlay(baseDoc(), parseTelemetryHosts([raw]))
+    const host = doc.hosts![0]
+    expect(host.disks).toHaveLength(1)
+    expect(host.disks![0].logicalDisks!.map((l) => l.deviceId)).toEqual(['C:', 'D:', 'F:'])
+    expect(host.unassigned).toHaveLength(0)
+    expect(stats.synthesizedVolumes).toBe(1)
+
+    const tree = buildDiskTree(doc, [])
+    const disk = tree.hosts[0].disks[0]
+    expect(disk.partitions.map((p) => p.deviceId)).toEqual(['C:', 'D:', 'F:'])
+    expect(disk.partitions[2].volumes).toHaveLength(1)
+    expect(disk.partitions[2].volumes[0].telemetryOnly).toBe(true)
+  })
+
+  it('文档已经把这个网络盘列在 nets 里：不重复补卷记录，但容量照旧覆盖', () => {
+    const doc = baseDoc({
+      hosts: [
+        {
+          hostId: 'aaaabbbb-1111-2222-3333-444455556666',
+          hostname: 'LAPTOP',
+          disks: [
+            {
+              serial: 'SN-1',
+              diskId: 'SN-1',
+              logicalDisks: [{ deviceId: 'C:', sizeGB: 475.23, freeSpaceGB: 8.8 }],
+            },
+          ],
+          unassigned: [],
+          nets: ['net-o'],
+        },
+      ],
+      volumes: [
+        {
+          volumeId: 'net-o',
+          drive: 'O:',
+          sourceHost: 'LAPTOP',
+          network: true,
+          telemetry: { deviceId: 'O:', sizeGB: 1048576, freeSpaceGB: 10 },
+        },
+      ],
+    })
+    const raw = hostRaw({
+      logical_disks: [
+        { DeviceID: 'C:', SizeGB: 475.23, FreeSpaceGB: 52.69, DriveType: 3 },
+        { DeviceID: 'O:', VolumeName: 'TeraCloud', SizeGB: 1048576, FreeSpaceGB: 1000, DriveType: 4 },
+      ],
+    })
+    const { doc: next, stats } = applyTelemetryOverlay(doc, parseTelemetryHosts([raw]))
+    expect(next.hosts![0].nets).toEqual(['net-o'])
+    expect(next.volumes!.filter((v) => v.network)).toHaveLength(1)
+    expect(stats.synthesizedNets).toBe(0)
+    expect(stats.synthesizedVolumes).toBe(0)
+    expect(next.volumes![0].telemetry!.freeSpaceGB).toBe(1000)
+
+    const tree = buildDiskTree(next, [])
+    expect(tree.hosts[0].nets.map((v) => v.drive)).toEqual(['O:'])
+  })
+
+  it('老上报格式（无 physical_disks）：仍是一块「遥测汇总」盘，盘的分界不猜', () => {
+    const { doc } = applyTelemetryOverlay(null, parseTelemetryHosts([hostRaw()]))
+    expect(doc.hosts![0].disks).toHaveLength(1)
+    expect(doc.hosts![0].disks![0].diskId).toBe('遥测汇总')
+    expect(doc.hosts![0].nets).toEqual([])
+  })
+})

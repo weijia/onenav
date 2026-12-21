@@ -4,6 +4,8 @@
 // 规则与 zip-browser 的 host-disks 视图一致：
 // - 分区是入口（遥测事实），关联卷是它下面的清单记录（0..N 条）；
 // - 盘符对不上任何分区的卷进该磁盘的「未归属分区」（不隐藏）；
+// - 网络盘（本地挂载的 DriveType=4 / UNC 挂载）没有物理盘：挂在主机的「网络盘」组，
+//   不进任何磁盘卡，也不进整页容量合计（1PiB 的 FUSE 占位值会把分母搞坏）；
 // - 挂在主机但没有任何磁盘的卷进该主机的「未归属的卷」；
 // - 没有主机归属的卷进末尾「未归属主机的卷」；
 // - 没有任何磁盘信息、但卷 ID 形如 openlist-<SN>-<单个数字> 的卷，渲染时现算推断 SN
@@ -62,6 +64,8 @@ export interface RawHost {
   telemetryOnly?: boolean
   disks?: RawDisk[]
   unassigned?: string[]
+  /** 网络盘（DriveType=4 / UNC 挂载）：有卷没有物理盘，单独一组，不进任何磁盘卡 */
+  nets?: string[]
 }
 
 export interface RawVolume {
@@ -76,6 +80,8 @@ export interface RawVolume {
   localVolumeId?: string | null
   /** 这条卷记录是遥测现补的（文档里没有）：只有容量，没有清单侧的文件数/匹配方式 */
   telemetryOnly?: boolean
+  /** 网络盘（本地挂载的 DriveType=4 / UNC）：没有物理盘归属，不进任何磁盘卡 */
+  network?: boolean
   telemetry?: {
     serial?: string
     deviceId?: string
@@ -135,6 +141,8 @@ export interface VolumeNode {
   telemetryAtMs?: number
   /** 这条卷是遥测现补的（文档里没有） */
   telemetryOnly?: boolean
+  /** 网络盘（本地挂载）：没有物理盘，容量不计入整页合计 */
+  network?: boolean
 }
 
 /** 盘带上的一段：分区或卷收成同一种形状，渲染层不用再分叉。 */
@@ -151,6 +159,8 @@ export interface DiskSegment {
   percent: number | null
   band: SpaceBand
   offline: boolean
+  /** 这一段是网盘 / 路径式挂载（`/kuake`、`\\server\share`），不是本地分区 */
+  network?: boolean
 }
 
 export interface PartitionNode {
@@ -204,6 +214,8 @@ export interface HostNode {
   disks: DiskNode[]
   /** 挂在这台主机、但没匹配到磁盘的卷 */
   unassigned: VolumeNode[]
+  /** 网络盘（本地挂载）：有卷没有物理盘，单独一组 */
+  nets: VolumeNode[]
 }
 
 export interface UnlistedGroup {
@@ -495,6 +507,8 @@ export function diskSegmentsOf(disk: {
       percent: vol.percent,
       band: vol.band,
       offline: vol.offline,
+      // 盘符不是字母（`/kuake`、`\\server\share`）或卷被标成网络盘：这一段是网盘，不是本地分区
+      network: vol.network === true || driveKeyOf(vol.drive) === null,
     })
   }
   return segments
@@ -613,6 +627,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       offline: tel.online === false,
       telemetryAtMs: typeof tel.telemetryAtMs === 'number' ? tel.telemetryAtMs : undefined,
       telemetryOnly: rec?.telemetryOnly === true,
+      network: rec?.network === true,
     }
   }
 
@@ -672,6 +687,10 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       .map((id) => makeVolume(id, name))
       .filter((v): v is VolumeNode => !!v)
       .sort((a, b) => a.volumeId.localeCompare(b.volumeId, undefined, { numeric: true }))
+    const nets = (host.nets || [])
+      .map((id) => makeVolume(id, name))
+      .filter((v): v is VolumeNode => !!v)
+      .sort((a, b) => a.volumeId.localeCompare(b.volumeId, undefined, { numeric: true }))
     return {
       hostId: hostKey,
       name,
@@ -680,13 +699,14 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       telemetryOnly: host.telemetryOnly === true,
       disks,
       unassigned,
+      nets,
     }
   })
   allHosts.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   // 文档里那些只登记了主机名、没有任何磁盘/卷信息的（多为手机/旁路由），
   // 单独汇总，避免整页十来张空卡片。
-  const hosts = allHosts.filter((h) => h.disks.length > 0 || h.unassigned.length > 0)
-  const emptyHosts = allHosts.filter((h) => h.disks.length === 0 && h.unassigned.length === 0)
+  const hosts = allHosts.filter((h) => h.disks.length > 0 || h.unassigned.length > 0 || h.nets.length > 0)
+  const emptyHosts = allHosts.filter((h) => h.disks.length === 0 && h.unassigned.length === 0 && h.nets.length === 0)
 
   const orphanVolumes = (withDerived.orphans || [])
     .map((id) => makeVolume(id))
@@ -739,7 +759,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         h.disks.reduce(
           (d, disk) =>
             d + disk.partitions.reduce((p, part) => p + part.volumes.length, 0) + disk.looseVolumes.length,
-          h.unassigned.length,
+          h.unassigned.length + h.nets.length,
         ),
       0,
     ) + orphanVolumes.length

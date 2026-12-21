@@ -25,6 +25,7 @@ import {
   Tag,
   Eye,
   HardDrive,
+  Network,
   Trash2,
   ChevronsDownUp,
   Layers,
@@ -723,9 +724,13 @@ export default function FileBrowserApp() {
               {overlayed.stats.synthesizedHosts > 0 && (
                 <span
                   className="text-sky-200/55"
-                  title="这些主机 / 卷在文档里没有扫描记录，骨架是按 ufs-nodes 遥测现搭的：只有卷容量，没有 SN / 型号 / SMART / 目录树"
+                  title="这些主机 / 盘 / 卷在文档里没有扫描记录，骨架是按 ufs-nodes 遥测现搭的：有 physical_disks 时按真实盘分组，没有时并成一块汇总盘；没有 SMART / 目录树"
                 >
-                  遥测现搭 {overlayed.stats.synthesizedHosts} 台 · {overlayed.stats.synthesizedVolumes} 条记录
+                  遥测现搭 {overlayed.stats.synthesizedHosts} 台 · {overlayed.stats.synthesizedDisks} 块盘 ·{' '}
+                  {overlayed.stats.synthesizedVolumes} 条记录
+                  {overlayed.stats.synthesizedNets > 0
+                    ? `（含 ${overlayed.stats.synthesizedNets} 个网络盘）`
+                    : ''}
                 </span>
               )}
               {telemetryError && (
@@ -1595,7 +1600,7 @@ function DiskChip({
   title,
 }: {
   children: ReactNode
-  tone?: 'slate' | 'sky' | 'amber' | 'emerald'
+  tone?: 'slate' | 'sky' | 'amber' | 'emerald' | 'violet'
   title?: string
 }) {
   const tones = {
@@ -1603,6 +1608,7 @@ function DiskChip({
     sky: 'bg-sky-500/15 text-sky-200/85',
     amber: 'bg-amber-500/15 text-amber-200/85',
     emerald: 'bg-emerald-500/15 text-emerald-200/85',
+    violet: 'bg-violet-500/15 text-violet-200/85',
   } as const
   return (
     <span
@@ -1663,6 +1669,14 @@ function VolumeLevelRow({
           {node.telemetryOnly && (
             <DiskChip tone="sky" title="文档里没有这条卷记录，按 ufs-nodes 遥测现补：只有容量">
               仅遥测
+            </DiskChip>
+          )}
+          {node.network && (
+            <DiskChip
+              tone="violet"
+              title="网络盘（DriveType=4 / UNC 挂载）：没有物理盘，单列，不计入整页容量合计"
+            >
+              网络
             </DiskChip>
           )}
           {node.drive && <span className="shrink-0">{node.drive}</span>}
@@ -1834,6 +1848,7 @@ function DiskBand({
           seg.volumeId ? `卷 ID ${seg.volumeId}` : '没有卷 ID',
           percentText(seg.sizeBytes, seg.percent),
           seg.offline ? '离线' : '',
+          seg.network ? '网络盘 / 无盘符' : '',
         ]
           .filter(Boolean)
           .join(' · ')
@@ -1850,6 +1865,7 @@ function DiskBand({
           >
             <span className="flex items-baseline gap-1 min-w-0">
               <b className="text-[11px] font-mono text-white/80 truncate">{seg.drive || seg.label}</b>
+              {seg.network && <span className="text-[9px] text-violet-300/80 shrink-0 leading-none">网</span>}
               <span className="ml-auto text-[10px] text-white/45 font-mono shrink-0">
                 {percentText(seg.sizeBytes, seg.percent)}
               </span>
@@ -1893,9 +1909,18 @@ function DiskBandCard({
         <span className="text-white/45 text-[11px] font-mono shrink-0">{num}</span>
         <span className="font-mono text-[13px] text-white/80 truncate">{disk.serial}</span>
         {disk.telemetryOnly ? (
-          <DiskChip tone="sky" title="文档里没有这块盘的扫描记录，按遥测上报的逻辑卷现搭：无 SN / 型号 / SMART">
-            遥测汇总
-          </DiskChip>
+          disk.serial === '遥测汇总' ? (
+            <DiskChip
+              tone="sky"
+              title="遥测只有逻辑卷、没有物理盘明细（老上报格式），盘的分界无从得知，整台并成一块汇总盘"
+            >
+              遥测汇总
+            </DiskChip>
+          ) : (
+            <DiskChip tone="sky" title="按遥测上报的 physical_disks 现搭：SN / 型号来自遥测，没有 SMART / 温度">
+              仅遥测
+            </DiskChip>
+          )
         ) : disk.manual ? (
           <DiskChip>手建</DiskChip>
         ) : (
@@ -1939,7 +1964,7 @@ function HostDiskCard({
 }) {
   const volumeCount = host.disks.reduce(
     (n, d) => n + d.partitions.reduce((p, part) => p + part.volumes.length, 0) + d.looseVolumes.length,
-    host.unassigned.length,
+    host.unassigned.length + host.nets.length,
   )
   return (
     <div className="rounded-xl bg-white/5 border border-white/10 p-4 space-y-2">
@@ -1959,11 +1984,12 @@ function HostDiskCard({
           </DiskChip>
         )}
         <span className="ml-auto shrink-0 text-white/35 text-xs">
-          {host.disks.length} 块磁盘 · {volumeCount} 个卷
+          {host.disks.length} 块磁盘
+          {host.nets.length > 0 ? ` · ${host.nets.length} 个网络盘` : ''} · {volumeCount} 个卷
         </span>
       </div>
       <div className="pt-1 -mx-1 space-y-2">
-        {host.disks.length === 0 && host.unassigned.length === 0 && (
+        {host.disks.length === 0 && host.unassigned.length === 0 && host.nets.length === 0 && (
           <div className="text-white/30 text-xs px-1">（这台主机没有磁盘信息，也没有卷记录）</div>
         )}
         {mode === 'band' &&
@@ -2011,8 +2037,15 @@ function HostDiskCard({
                   </span>
                   <SpaceBar percent={disk.percent} band={disk.band} />
                   {disk.telemetryOnly && (
-                    <DiskChip tone="sky" title="文档里没有这块盘的扫描记录，按遥测上报的逻辑卷现搭">
-                      遥测汇总
+                    <DiskChip
+                      tone="sky"
+                      title={
+                        disk.serial === '遥测汇总'
+                          ? '遥测只有逻辑卷、没有物理盘明细（老上报格式），盘的分界无从得知'
+                          : '按遥测上报的 physical_disks 现搭：SN / 型号来自遥测，没有 SMART'
+                      }
+                    >
+                      {disk.serial === '遥测汇总' ? '遥测汇总' : '仅遥测'}
                     </DiskChip>
                   )}
                   {disk.telemetryAtMs != null && (
@@ -2041,6 +2074,25 @@ function HostDiskCard({
             meta={<span className="text-white/35 text-[11px]">{host.unassigned.length} 个</span>}
           >
             {host.unassigned.map((v) => (
+              <VolumeLevelRow key={v.volumeId} node={v} depth={1} {...volumeProps} />
+            ))}
+          </DiskLevelRow>
+        )}
+        {host.nets.length > 0 && (
+          <DiskLevelRow
+            depth={0}
+            icon={<Network className="w-4 h-4 text-violet-300/70" />}
+            expandable
+            collapseSignal={0}
+            title={<span className="text-white/75">网络盘 · 本地挂载</span>}
+            subtitle={
+              <span className="text-white/35 text-xs">
+                没有物理盘（DriveType=4 / UNC 挂载），单列：不计入整页容量合计
+              </span>
+            }
+            meta={<span className="text-white/35 text-[11px]">{host.nets.length} 个</span>}
+          >
+            {host.nets.map((v) => (
               <VolumeLevelRow key={v.volumeId} node={v} depth={1} {...volumeProps} />
             ))}
           </DiskLevelRow>

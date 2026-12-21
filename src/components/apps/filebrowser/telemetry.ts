@@ -1,5 +1,10 @@
 // 磁盘视图的遥测层：从 RemoteStorage 的 `ufs-nodes/{device_uuid}_disks.json` 读「每台主机、
-// 每个逻辑卷」的容量 / 剩余 / 占用百分比，作为数据组文档（host-disks.v2.json）的更新来源。
+// 每块物理盘、每个逻辑卷」的容量 / 剩余 / 占用百分比，作为数据组文档（host-disks.v2.json）的更新来源。
+//
+// 三份字段各管一段：
+// - `physical_disks[]`：盘级事实（SN / 型号 / 接口 / 分区数）；
+// - `disk_partition_mappings[]`：盘 → 分区 → 盘符，卷靠它归到哪块盘；误把网络盘并进物理盘就是因为缺这一层；
+// - `logical_disks[]`：卷容量 / 剩余 / DriveType（4 = 网络盘，单列，不并进任何物理盘）。
 //
 // 为什么需要它：文档只在 zip-browser「主机磁盘 → 写回」时才重写，是写回那一刻的快照；
 // 遥测则是每台机自己持续上报的。两边都带时间（文档 generatedAt / 遥测 collection_time），
@@ -20,6 +25,28 @@ export interface TelemetryVolume {
   freeSpaceGB: number | null
   usagePercent: number | null
   online: boolean
+  /** 上报原文的 DriveType（3=本地固定盘、4=网络盘…）；不是数字时为 null */
+  driveType: number | null
+  /** 网络盘：DriveType=4，或设备 ID 是 UNC（`\\server\share`） */
+  network: boolean
+  /**
+   * `disk_partition_mappings` 指到的物理盘（序列号优先，回退设备 ID，原样保留大小写）。
+   * 没有映射时为 null——「不知道归哪块盘」，不猜。
+   */
+  diskSerial: string | null
+}
+
+/** 遥测里的物理盘（`physical_disks[]`）：盘级事实，卷靠 `disk_partition_mappings` 挂上来。 */
+export interface TelemetryPhysicalDisk {
+  /** 原样的设备 ID（`\\.\PHYSICALDRIVE0`、`/dev/sda`） */
+  deviceId: string
+  serial: string
+  model: string
+  sizeGB: number | null
+  interfaceType: string
+  mediaType: string
+  partitions: number | null
+  online: boolean
 }
 
 export interface TelemetryHost {
@@ -33,6 +60,8 @@ export interface TelemetryHost {
   /** 采集时间原文（展示用） */
   collectedAtText: string
   volumes: TelemetryVolume[]
+  /** 这块主机上报的物理盘；老上报格式没有这个字段时为空数组 */
+  disks: TelemetryPhysicalDisk[]
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim())
@@ -76,6 +105,70 @@ export function parseTimeMs(value: unknown): number | null {
 }
 
 /**
+ * 网络盘判定：DriveType=4（Win32 语义），或上报的是 'Network' 这类字符串，
+ * 或设备 ID 是 UNC（`\\server\share`，FUSE / 映射盘常见）。
+ * 判不出来的一律按本地盘处理——宁可归错盘，也不把真盘踢出物理盘。
+ */
+function isNetworkVolume(raw: unknown, deviceId: string): boolean {
+  const n = asNumber(raw)
+  if (n === 4) return true
+  const s = text(raw).toLowerCase()
+  if (s === 'remote' || s.includes('network')) return true
+  return deviceId.startsWith('\\\\')
+}
+
+/** `physical_disks[]`：盘级事实（SN / 型号 / 接口 / 分区数）。 */
+function parsePhysicalDisks(raw: unknown): TelemetryPhysicalDisk[] {
+  const out: TelemetryPhysicalDisk[] = []
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (!item || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+    const deviceId = text(o['DeviceID'])
+    const serial = text(o['SerialNumber'])
+    if (!deviceId && !serial) continue
+    out.push({
+      deviceId,
+      serial,
+      model: text(o['Model']),
+      sizeGB: asNumber(o['SizeGB']),
+      interfaceType: text(o['InterfaceType']),
+      mediaType: text(o['MediaType']),
+      partitions: asNumber(o['Partitions']),
+      online: o['Online'] !== false,
+    })
+  }
+  return out
+}
+
+/**
+ * `disk_partition_mappings[]` → 盘符键 ⇒ 物理盘标识（序列号优先，回退设备 ID）。
+ * 同一盘符出现多条时取第一条（与卷去重口径一致）。
+ */
+function driveToDiskMap(raw: unknown, disks: TelemetryPhysicalDisk[]): Map<string, string> {
+  const byDevice = new Map<string, TelemetryPhysicalDisk>()
+  for (const d of disks) {
+    if (d.deviceId) byDevice.set(d.deviceId.toLowerCase(), d)
+  }
+  const map = new Map<string, string>()
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (!item || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+    const logical = text(o['LogicalDisk'])
+    if (!logical) continue
+    const key = driveKeyOf(logical) || logical.toLowerCase()
+    if (map.has(key)) continue
+    let serial = text(o['PhysicalDiskSerial'])
+    if (!serial) {
+      const dev = text(o['PhysicalDisk'])
+      const disk = dev ? byDevice.get(dev.toLowerCase()) : undefined
+      serial = disk?.serial || disk?.deviceId || ''
+    }
+    if (serial) map.set(key, serial)
+  }
+  return map
+}
+
+/**
  * 解析一份 `{uuid}_disks.json`。没有 `host_info.device_uuid` 的（SMART / 心跳 / 节点控制对象）
  * 一律返回 null——磁盘视图只按主机明细取数。
  */
@@ -89,20 +182,26 @@ export function parseTelemetryHost(raw: unknown): TelemetryHost | null {
   if (!uuid) return null
 
   const collectedAtText = text(o['collection_time']) || text(o['last_updated'])
+  const disks = parsePhysicalDisks(o['physical_disks'])
+  const driveDisks = driveToDiskMap(o['disk_partition_mappings'], disks)
   const list = Array.isArray(o['logical_disks']) ? (o['logical_disks'] as Record<string, unknown>[]) : []
   const volumes: TelemetryVolume[] = []
   for (const l of list) {
     if (!l || typeof l !== 'object') continue
     const deviceId = text(l['DeviceID'])
     if (!deviceId) continue
+    const driveKey = driveKeyOf(deviceId)
     volumes.push({
       deviceId,
-      driveKey: driveKeyOf(deviceId),
+      driveKey,
       volumeName: text(l['VolumeName']),
       sizeGB: asNumber(l['SizeGB']),
       freeSpaceGB: asNumber(l['FreeSpaceGB']),
       usagePercent: asNumber(l['UsagePercent']),
       online: l['Online'] !== false,
+      driveType: asNumber(l['DriveType']),
+      network: isNetworkVolume(l['DriveType'], deviceId),
+      diskSerial: driveDisks.get(driveKey || deviceId.toLowerCase()) || null,
     })
   }
 
@@ -114,6 +213,7 @@ export function parseTelemetryHost(raw: unknown): TelemetryHost | null {
     collectedAtMs: parseTimeMs(collectedAtText),
     collectedAtText,
     volumes,
+    disks,
   }
 }
 

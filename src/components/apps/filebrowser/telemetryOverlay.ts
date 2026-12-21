@@ -12,15 +12,19 @@
 // - 不设「多久算过期」的阈值：文档 generatedAt 与遥测 collection_time 谁新听谁的。
 //
 // 骨架兜底（文档里没有 zip-browser 的扫描结果时，磁盘视图不能是空的）：
-// - 文档里没有这台主机（uuid 对不上任何 hostId）→ 用遥测现搭「主机 → 一块汇总盘 → 逻辑卷」，
-//   只补这一台，不碰文档里已有的主机；不按主机名并进同名主机。
+// - 遥测带 `physical_disks` / `disk_partition_mappings` 时按**真实盘**分组：一块盘一张卡，
+//   卡上只有映射到它的分区；不再把一台主机的所有卷塞进同一块假盘。
+// - 遥测只有逻辑卷（老上报格式）时，才退回「一块汇总盘」：这时盘的分界确实无从得知。
+// - 网络盘（DriveType=4 / UNC 挂载）没有物理盘，单列到主机的「网络盘」组，不进任何盘卡。
+// - 文档里没有这台主机（uuid 对不上任何 hostId）→ 按上面两条整台现搭，只补这一台，
+//   不碰文档里已有的主机；不按主机名并进同名主机。
 // - 文档里有这台主机、但这条盘符没登记 → 补一条卷记录：主机连盘都没有时现搭汇总盘，
-//   已有盘时挂进该主机的「未归属的卷」，文档已登记的分区/卷一个不改。
+//   已有盘且盘符能对上那块盘时挂到该盘，否则挂进「未归属的卷」，文档已登记的分区/卷一个不改。
 // - 现搭的东西都带 telemetryOnly 标记，页面上写明「仅遥测 · 无 SN / SMART」。
 
 import type { HostDisksDoc, RawDisk, RawHost, RawLogicalDisk, RawVolume } from './diskTree'
 import { driveKeyOf } from './diskTree'
-import type { TelemetryHost, TelemetryVolume } from './telemetry'
+import type { TelemetryHost, TelemetryPhysicalDisk, TelemetryVolume } from './telemetry'
 import { parseTimeMs } from './telemetry'
 
 export interface TelemetryOverlayStats {
@@ -36,8 +40,12 @@ export interface TelemetryOverlayStats {
   unmatchedHosts: number
   /** 文档里没有、用遥测现搭骨架的主机台数 */
   synthesizedHosts: number
-  /** 现搭骨架补出来的卷记录条数（含挂到已有主机上的未映射卷） */
+  /** 现搭骨架补出来的卷记录条数（含挂到已有主机上的未映射卷与网络盘） */
   synthesizedVolumes: number
+  /** 现搭骨架补出来的物理盘块数 */
+  synthesizedDisks: number
+  /** 单列出来的网络盘（本地挂载）条数 */
+  synthesizedNets: number
   /** 本次真正用到的遥测里最新的采集时间 */
   newestAtMs: number | null
 }
@@ -47,7 +55,7 @@ export interface TelemetryOverlayResult {
   stats: TelemetryOverlayStats
 }
 
-/** 现搭盘的显示名：遥测只到逻辑卷这一层，没有物理盘 SN，不能冒充真盘。 */
+/** 现搭盘的显示名：遥测只到逻辑卷这一层、没有物理盘明细时的兜底。 */
 const SYNTHETIC_DISK_LABEL = '遥测汇总'
 
 const lower = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '')
@@ -142,7 +150,7 @@ function syntheticVolumeRecord(tel: TelemetryHost, vol: TelemetryVolume): RawVol
   }
 }
 
-/** 用遥测现搭一块「汇总盘」：分区就是这台主机上报的逻辑卷。 */
+/** 用遥测现搭一块「汇总盘」：分区就是这台主机上报的逻辑卷。老上报格式（无物理盘明细）才用。 */
 function syntheticDisk(tel: TelemetryHost, vols: TelemetryVolume[]): RawDisk {
   return {
     serial: '',
@@ -156,6 +164,100 @@ function syntheticDisk(tel: TelemetryHost, vols: TelemetryVolume[]): RawDisk {
     logicalDisks: vols.map((vol) => syntheticLogicalDisk(vol, tel.collectedAtMs)),
     volumes: vols.map((vol) => syntheticVolumeId(tel, vol)),
   }
+}
+
+/** 物理盘在遥测里的键：SN 优先（mapping 也按 SN 指），回退设备 ID。 */
+function physicalDiskKey(phys: TelemetryPhysicalDisk): string {
+  return lower(phys.serial) || lower(phys.deviceId)
+}
+
+/** 遥测卷归到哪块盘：网络盘一律不归盘，其余按 mapping 指的序列号。 */
+function volumeDiskKey(vol: TelemetryVolume): string {
+  return vol.network ? '' : lower(vol.diskSerial)
+}
+
+interface VolumeGroups {
+  /** 按物理盘键分组 */
+  byDisk: Map<string, TelemetryVolume[]>
+  /** 没有盘归属、也不是网络盘的（openlist 路径式卷、老格式没有 mapping 的卷） */
+  loose: TelemetryVolume[]
+  /** 网络盘（本地挂载）：没有物理盘 */
+  nets: TelemetryVolume[]
+}
+
+function groupVolumes(tel: TelemetryHost): VolumeGroups {
+  const byDisk = new Map<string, TelemetryVolume[]>()
+  const loose: TelemetryVolume[] = []
+  const nets: TelemetryVolume[] = []
+  for (const vol of tel.volumes) {
+    if (vol.network) {
+      nets.push(vol)
+      continue
+    }
+    const key = volumeDiskKey(vol)
+    if (!key) {
+      loose.push(vol)
+      continue
+    }
+    const list = byDisk.get(key)
+    if (list) list.push(vol)
+    else byDisk.set(key, [vol])
+  }
+  return { byDisk, loose, nets }
+}
+
+/**
+ * 按遥测上报的物理盘现搭一块盘：SN / 型号 / 接口来自 `physical_disks`，
+ * 分区只放映射到它的卷。盘是真的，只是没有 SMART / 温度。
+ */
+function syntheticDiskOf(
+  tel: TelemetryHost,
+  phys: TelemetryPhysicalDisk,
+  vols: TelemetryVolume[],
+): RawDisk {
+  const serial = plain(phys.serial) || plain(phys.deviceId) || SYNTHETIC_DISK_LABEL
+  return {
+    serial,
+    diskId: serial,
+    deviceId: plain(phys.deviceId),
+    model: plain(phys.model),
+    capacity: typeof phys.sizeGB === 'number' && phys.sizeGB > 0 ? `${Math.round(phys.sizeGB)} GB` : '',
+    health: '',
+    hasSmart: false,
+    manual: false,
+    telemetryOnly: true,
+    mediaType: plain(phys.mediaType),
+    interfaceType: plain(phys.interfaceType),
+    logicalDisks: vols.map((vol) => syntheticLogicalDisk(vol, tel.collectedAtMs)),
+    volumes: vols.map((vol) => syntheticVolumeId(tel, vol)),
+  }
+}
+
+/** 网络盘卷记录：只有容量，标记 network，渲染层据此单列、并且不计入整页合计。 */
+function networkVolumeRecord(tel: TelemetryHost, vol: TelemetryVolume): RawVolume {
+  return { ...syntheticVolumeRecord(tel, vol), network: true }
+}
+
+/** 在文档的某块盘里按盘符找逻辑分区。 */
+function findLogical(disk: RawDisk, vol: TelemetryVolume): RawLogicalDisk | undefined {
+  const key = vol.driveKey
+  if (!key) return undefined
+  return (disk.logicalDisks || []).find((l) => driveKeyOf(l.deviceId) === key)
+}
+
+/** 文档里按 SN / 盘 ID / 设备 ID / 别名找盘（遥测 mapping 只认 SN，这里把口径放宽）。 */
+function findDocDisk(hosts: RawHost[], key: string): RawDisk | null {
+  const k = lower(key)
+  if (!k) return null
+  for (const host of hosts) {
+    for (const disk of host.disks || []) {
+      const ids = [disk.serial, disk.diskId, disk.deviceId, ...(disk.aliasIds || [])]
+        .map(lower)
+        .filter(Boolean)
+      if (ids.includes(k)) return disk
+    }
+  }
+  return null
 }
 
 /**
@@ -174,6 +276,8 @@ export function applyTelemetryOverlay(
     unmatchedHosts: 0,
     synthesizedHosts: 0,
     synthesizedVolumes: 0,
+    synthesizedDisks: 0,
+    synthesizedNets: 0,
     newestAtMs: null,
   }
   if (!telemetryHosts?.length) return { doc: doc || {}, stats }
@@ -222,7 +326,43 @@ export function applyTelemetryOverlay(
       stats.unmatchedHosts += 1
       // 骨架兜底：uuid 对不上任何文档主机 → 这一台整台按遥测现搭。
       // 不按主机名并进同名主机（那是在猜，猜错就是串机）。
-      if (!tel.volumes.length) continue
+      if (!tel.volumes.length && !tel.disks.length) continue
+      const groups = groupVolumes(tel)
+      const disks: RawDisk[] = []
+      const onDisk: TelemetryVolume[] = []
+      const seenDisks = new Set<string>()
+      for (const phys of tel.disks) {
+        const key = physicalDiskKey(phys)
+        if (!key || seenDisks.has(key)) continue
+        seenDisks.add(key)
+        const vols = groups.byDisk.get(key) || []
+        disks.push(syntheticDiskOf(tel, phys, vols))
+        onDisk.push(...vols)
+      }
+      // mapping 指到一块 physical_disks 里没列的盘：按序列号现搭，至少别把卷丢掉
+      for (const [key, vols] of groups.byDisk) {
+        if (seenDisks.has(key)) continue
+        seenDisks.add(key)
+        const serial = plain(vols[0]?.diskSerial) || key
+        disks.push(
+          syntheticDiskOf(
+            tel,
+            { deviceId: '', serial, model: '', sizeGB: null, interfaceType: '', mediaType: '', partitions: null, online: true },
+            vols,
+          ),
+        )
+        onDisk.push(...vols)
+      }
+      const rest: TelemetryVolume[] = []
+      if (!disks.length && groups.loose.length) {
+        // 老上报格式：没有 physical_disks 也没有 mapping，盘的分界确实不知道，只能一块汇总盘
+        disks.push(syntheticDisk(tel, groups.loose))
+        onDisk.push(...groups.loose)
+      } else {
+        rest.push(...groups.loose)
+      }
+      const netRecs = groups.nets.map((vol) => networkVolumeRecord(tel, vol))
+      const restRecs = rest.map((vol) => syntheticVolumeRecord(tel, vol))
       nextHosts.push({
         hostId: tel.uuidKey,
         deviceUuid: tel.uuid,
@@ -230,12 +370,15 @@ export function applyTelemetryOverlay(
         deviceName: tel.deviceName,
         local: false,
         telemetryOnly: true,
-        disks: [syntheticDisk(tel, tel.volumes)],
-        unassigned: [],
+        disks,
+        unassigned: restRecs.map((rec) => plain(rec.volumeId)),
+        nets: netRecs.map((rec) => plain(rec.volumeId)),
       })
-      for (const vol of tel.volumes) nextVolumes.push(syntheticVolumeRecord(tel, vol))
+      nextVolumes.push(...onDisk.map((vol) => syntheticVolumeRecord(tel, vol)), ...restRecs, ...netRecs)
       stats.synthesizedHosts += 1
-      stats.synthesizedVolumes += tel.volumes.length
+      stats.synthesizedDisks += disks.length
+      stats.synthesizedVolumes += onDisk.length + restRecs.length + netRecs.length
+      stats.synthesizedNets += netRecs.length
       dirty = true
       continue
     }
@@ -299,6 +442,10 @@ export function applyTelemetryOverlay(
         noteDrive(driveKeyOf(rec?.drive))
         noteDrive(driveKeyOf(rec?.telemetry?.deviceId))
       }
+      for (const id of host.nets || []) {
+        const rec = findVolumeRecord(plain(id))
+        noteDrive(driveKeyOf(rec?.drive))
+      }
       if (!names.size) continue
       for (const rec of nextVolumes) {
         if (!names.has(lower(rec.sourceHost))) continue
@@ -310,17 +457,52 @@ export function applyTelemetryOverlay(
     const leftovers = [...vols.values()].filter((v) => v.driveKey != null && !known.has(v.driveKey))
     if (leftovers.length) {
       const primary = targets[0]
-      const recs = leftovers.map((vol) => syntheticVolumeRecord(tel, vol))
-      nextVolumes.push(...recs)
-      if (!(primary.disks || []).length) {
-        // 文档只登记了主机名、没有任何磁盘：现搭一块汇总盘，否则这些卷只能挂在「未归属」里
-        primary.disks = [syntheticDisk(tel, leftovers)]
-      } else {
-        const existing = new Set((primary.unassigned || []).map((id) => lower(id)))
-        const extra = recs.map((rec) => plain(rec.volumeId)).filter((id) => id && !existing.has(lower(id)))
-        if (extra.length) primary.unassigned = [...(primary.unassigned || []), ...extra]
+      const diskRecs: RawVolume[] = []
+      const netRecs: RawVolume[] = []
+      const rest: Array<{ vol: TelemetryVolume; rec: RawVolume }> = []
+      for (const vol of leftovers) {
+        if (vol.network) {
+          netRecs.push(networkVolumeRecord(tel, vol))
+          continue
+        }
+        // mapping 指到文档里已有的某块盘 → 补到那块盘上，而不是笼统丢进「未归属」
+        const disk = vol.diskSerial ? findDocDisk(targets, vol.diskSerial) : null
+        if (!disk) {
+          rest.push({ vol, rec: syntheticVolumeRecord(tel, vol) })
+          continue
+        }
+        const rec = syntheticVolumeRecord(tel, vol)
+        if (!findLogical(disk, vol)) {
+          disk.logicalDisks = [...(disk.logicalDisks || []), syntheticLogicalDisk(vol, tel.collectedAtMs)]
+        }
+        const listed = new Set((disk.volumes || []).map((x) => lower(typeof x === 'string' ? x : x?.volumeId)))
+        if (!listed.has(lower(plain(rec.volumeId)))) disk.volumes = [...(disk.volumes || []), plain(rec.volumeId)]
+        diskRecs.push(rec)
       }
-      stats.synthesizedVolumes += recs.length
+      const restRecs: RawVolume[] = []
+      if (rest.length) {
+        if (!(primary.disks || []).length) {
+          // 文档只登记了主机名、没有任何磁盘：现搭一块汇总盘，否则这些卷只能挂在「未归属」里
+          primary.disks = [syntheticDisk(tel, rest.map((item) => item.vol))]
+          diskRecs.push(...rest.map((item) => item.rec))
+          stats.synthesizedDisks += 1
+        } else {
+          const existing = new Set((primary.unassigned || []).map((id) => lower(id)))
+          const extra = rest.map((item) => plain(item.rec.volumeId)).filter((id) => id && !existing.has(lower(id)))
+          if (extra.length) primary.unassigned = [...(primary.unassigned || []), ...extra]
+          restRecs.push(...rest.map((item) => item.rec))
+        }
+      }
+      nextVolumes.push(...diskRecs, ...restRecs, ...netRecs)
+      if (netRecs.length) {
+        const existingNets = new Set((primary.nets || []).map((id) => lower(id)))
+        const extraNets = netRecs
+          .map((rec) => plain(rec.volumeId))
+          .filter((id) => id && !existingNets.has(lower(id)))
+        if (extraNets.length) primary.nets = [...(primary.nets || []), ...extraNets]
+      }
+      stats.synthesizedVolumes += diskRecs.length + restRecs.length + netRecs.length
+      stats.synthesizedNets += netRecs.length
       dirty = true
     }
 
