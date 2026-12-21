@@ -109,6 +109,8 @@ export interface ChatCapabilities {
   canCreateRoom?: boolean
   /** 是否支持导出聊天记录（后端有 GET /rooms/:id/export 才置 true） */
   canExport?: boolean
+  /** 是否支持删除房间（后端有 DELETE /rooms/:id 才置 true） */
+  canDeleteRoom?: boolean
 }
 
 export interface GuestJoinInput {
@@ -153,6 +155,15 @@ export interface ChatBackend {
 
   /** 锁房 / 解锁；后端不支持时不要实现（`capabilities().canLock === false`） */
   setRoomLock?(session: ChatSession, roomId: string, locked: boolean): Promise<ChatRoomSummary>
+
+  /**
+   * 删除房间。默认只下线（可恢复）；`purge: true` 是彻底删除（房间 + 消息 + 媒体）。
+   * 后端不支持时不要实现（`capabilities().canDeleteRoom` 为假）。
+   */
+  deleteRoom?(session: ChatSession, roomId: string, opts?: { purge?: boolean }): Promise<void>
+
+  /** 恢复被下线的房间（管理员/创建者）。 */
+  restoreRoom?(session: ChatSession, roomId: string): Promise<ChatRoomSummary>
 
   /**
    * 匿名建房：不需要 session / 登录，只要房间名，返回带邀请码的房间。

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
+  ChevronDown,
   Download,
   Image as ImageIcon,
   LogOut,
@@ -8,9 +9,12 @@ import {
   Mic,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
   Send,
   Settings2,
   Square,
+  Trash2,
   UserRound,
   Video,
   X,
@@ -61,6 +65,11 @@ export default function ChatApp() {
   const [session, setSession] = useState<ChatSession | null>(() => readSession())
   const [rooms, setRooms] = useState<ChatRoomSummary[]>([])
   const [roomId, setRoomId] = useState<string | null>(null)
+  // 房间多时的选择方式：搜索式下拉浮层，而不是一排横向 pill
+  const [roomsOpen, setRoomsOpen] = useState(false)
+  const [roomFilter, setRoomFilter] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<ChatRoomSummary | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [lockBusy, setLockBusy] = useState(false)
   const [identity, setIdentity] = useState<ChatIdentity | null>(null)
@@ -103,7 +112,11 @@ export default function ChatApp() {
       setIdentity(next.identity)
       const list = await backend.listRooms(next)
       setRooms(list)
-      const initial = next.identity.kind === 'guest' ? next.identity.roomId : list[0]?.id ?? null
+      // 管理员的列表里可能混着已下线的房间，默认别落在那种房间里
+      const initial =
+        next.identity.kind === 'guest'
+          ? next.identity.roomId
+          : list.find((r) => r.isActive !== false)?.id ?? list[0]?.id ?? null
       setRoomId(initial)
       setPhase('chat')
     },
@@ -407,6 +420,54 @@ export default function ChatApp() {
   const canLock = Boolean(identity?.kind === 'user' && backend.capabilities().canLock && backend.setRoomLock)
   /** 管理员：后端会返回全部房间，并允许在任意房间发言 */
   const isAdmin = identity?.kind === 'user' && (identity.isAdmin === true || identity.role === 'admin')
+  /** 删除房间入口：目前只给管理员（后端还允许房间创建者，但线上房间 creator 都是空的） */
+  const canDeleteRoom = Boolean(isAdmin && capabilities.canDeleteRoom && backend.deleteRoom)
+
+  /** 搜索过滤后的房间列表（房间多了靠它找） */
+  const filteredRooms = useMemo(() => {
+    const q = roomFilter.trim().toLowerCase()
+    if (!q) return rooms
+    return rooms.filter(
+      (r) => r.name.toLowerCase().includes(q) || (r.inviteCode ?? '').toLowerCase().includes(q),
+    )
+  }, [rooms, roomFilter])
+
+  const inactiveRoomCount = rooms.filter((r) => r.isActive === false).length
+
+  /** 删完当前房间后挑一个还能进的房间 */
+  const fallbackRoomId = (removedId: string) =>
+    rooms.find((r) => r.id !== removedId && r.isActive !== false)?.id ?? null
+
+  const handleDeleteRoom = async (room: ChatRoomSummary, purge: boolean) => {
+    if (!session || !backend.deleteRoom) return
+    setDeleteBusy(true)
+    setError(null)
+    try {
+      await backend.deleteRoom(session, room.id, { purge })
+      if (purge) {
+        setRooms((prev) => prev.filter((r) => r.id !== room.id))
+      } else {
+        setRooms((prev) => prev.map((r) => (r.id === room.id ? { ...r, isActive: false } : r)))
+      }
+      if (roomId === room.id) setRoomId(fallbackRoomId(room.id))
+      setDeleteTarget(null)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+
+  const handleRestoreRoom = async (room: ChatRoomSummary) => {
+    if (!session || !backend.restoreRoom) return
+    setError(null)
+    try {
+      const updated = await backend.restoreRoom(session, room.id)
+      setRooms((prev) => prev.map((r) => (r.id === room.id ? { ...r, ...updated, isActive: true } : r)))
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
 
   const handleToggleLock = async () => {
     if (!session || !roomId || !backend.setRoomLock) return
@@ -627,21 +688,130 @@ export default function ChatApp() {
       {phase === 'chat' && (
         <>
           {(rooms.length > 1 || isAdmin) && (
-            <div className="px-4 py-2 flex items-center gap-2 overflow-x-auto border-b border-white/10 shrink-0">
-              {isAdmin && (
-                <span className="text-[11px] text-white/35 whitespace-nowrap">全部房间（{rooms.length}）</span>
+            <div className="px-3 py-2 border-b border-white/10 shrink-0">
+              <button
+                onClick={() => setRoomsOpen((v) => !v)}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white/6 hover:bg-white/10 text-xs"
+                title="切换房间"
+              >
+                <MessageCircle className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                <span className="truncate text-white/85">{activeRoom?.name ?? '选择房间'}</span>
+                {activeRoom?.isActive === false && (
+                  <span className="px-1 rounded bg-rose-500/20 text-rose-200/80 text-[10px]">已删除</span>
+                )}
+                <span className="ml-auto text-white/40 whitespace-nowrap">
+                  {rooms.length} 间{inactiveRoomCount > 0 ? `（${inactiveRoomCount} 已删）` : ''}
+                </span>
+                <ChevronDown className={`w-3.5 h-3.5 opacity-60 shrink-0 transition-transform ${roomsOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {roomsOpen && (
+                <div className="mt-2 rounded-xl bg-white/5 border border-white/10 overflow-hidden">
+                  <div className="flex items-center gap-2 px-2 py-2 border-b border-white/10">
+                    <Search className="w-3.5 h-3.5 text-white/35 shrink-0" />
+                    <input
+                      value={roomFilter}
+                      onChange={(e) => setRoomFilter(e.target.value)}
+                      placeholder="搜索房间名 / 邀请码"
+                      className="flex-1 min-w-0 bg-transparent text-xs outline-none placeholder:text-white/25"
+                    />
+                    {roomFilter && (
+                      <button onClick={() => setRoomFilter('')} className="text-white/35 hover:text-white/70">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-[46vh] overflow-y-auto divide-y divide-white/5">
+                    {filteredRooms.length === 0 && (
+                      <div className="py-6 text-center text-xs text-white/30">没有匹配的房间</div>
+                    )}
+                    {filteredRooms.map((room) => {
+                      const deleted = room.isActive === false
+                      return (
+                        <div
+                          key={room.id}
+                          className={`flex items-center gap-1 px-2 py-1.5 ${
+                            room.id === roomId ? 'bg-sky-500/15' : 'hover:bg-white/5'
+                          } ${deleted ? 'opacity-55' : ''}`}
+                        >
+                          <button
+                            onClick={() => {
+                              setRoomId(room.id)
+                              setRoomsOpen(false)
+                            }}
+                            className="flex-1 min-w-0 text-left"
+                          >
+                            <div className="text-xs text-white/85 truncate">{room.name}</div>
+                            <div className="text-[10px] text-white/35 truncate">
+                              {deleted ? '已删除（可恢复）' : formatTime(room.lastMessageAt ?? '')}
+                              {room.inviteCode ? ` · ${room.inviteCode}` : ''}
+                            </div>
+                          </button>
+                          {deleted ? (
+                            canDeleteRoom && (
+                              <button
+                                onClick={() => void handleRestoreRoom(room)}
+                                className="p-1.5 rounded hover:bg-white/10 text-white/45 hover:text-emerald-300"
+                                title="恢复房间"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          ) : (
+                            canDeleteRoom && (
+                              <button
+                                onClick={() => setDeleteTarget(room)}
+                                className="p-1.5 rounded hover:bg-white/10 text-white/45 hover:text-rose-300"
+                                title="删除房间"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <div className="px-2 py-1.5 text-[10px] text-white/25 border-t border-white/10">
+                    {isAdmin ? '管理员可见全部房间，可在任意房间发言' : '只显示你参与过的房间'}
+                  </div>
+                </div>
               )}
-              {rooms.map((room) => (
+            </div>
+          )}
+
+          {deleteTarget && (
+            <div className="mx-3 mt-2 rounded-xl bg-rose-500/10 border border-rose-400/25 p-3 text-xs shrink-0">
+              <div className="text-rose-200/90">
+                删除房间「{deleteTarget.name}」？
+              </div>
+              <div className="mt-1 text-white/45">
+                移出列表后可以恢复；彻底删除会把房间、全部消息和上传的图片/视频/语音一起清掉，无法找回。
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
                 <button
-                  key={room.id}
-                  onClick={() => setRoomId(room.id)}
-                  className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap ${
-                    roomId === room.id ? 'bg-sky-500/25 text-sky-200' : 'bg-white/5 text-white/50 hover:bg-white/10'
-                  }`}
+                  disabled={deleteBusy}
+                  onClick={() => void handleDeleteRoom(deleteTarget, false)}
+                  className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 disabled:opacity-40"
                 >
-                  {room.name}
+                  移出列表（可恢复）
                 </button>
-              ))}
+                <button
+                  disabled={deleteBusy}
+                  onClick={() => void handleDeleteRoom(deleteTarget, true)}
+                  className="px-2.5 py-1 rounded bg-rose-500/25 hover:bg-rose-500/35 text-rose-100 disabled:opacity-40"
+                >
+                  彻底删除
+                </button>
+                <button
+                  disabled={deleteBusy}
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-2.5 py-1 rounded hover:bg-white/10 text-white/50"
+                >
+                  取消
+                </button>
+              </div>
             </div>
           )}
 

@@ -163,7 +163,7 @@ describe('guest-chat-oidc 适配器', () => {
   it('401 时自动 refresh 一次并重试成功', async () => {
     let attempts = 0
     h.routes.push({
-      match: (u) => u.endsWith('/api/v1/rooms?limit=50'),
+      match: (u) => u.endsWith('/api/v1/rooms?limit=500'),
       handle: () => {
         attempts += 1
         return attempts === 1
@@ -190,7 +190,7 @@ describe('guest-chat-oidc 适配器', () => {
 
   it('refresh 也失败时抛 AUTH_REQUIRED（页面据此清 session 回登录页）', async () => {
     h.routes.push({
-      match: (u) => u.endsWith('/api/v1/rooms?limit=50'),
+      match: (u) => u.endsWith('/api/v1/rooms?limit=500'),
       handle: () => new Response(JSON.stringify({ success: false, error: { code: 'INVALID_TOKEN', message: 'bad' } }), { status: 401 }),
     })
     h.routes.push({
@@ -261,8 +261,31 @@ describe('guest-chat-oidc 适配器', () => {
     expect(body).toEqual({ content: 'hi' })
   })
 
-  it('游标推进：两页拼起来不漏不重，nextCursor 原样回传给服务端', async () => {
-    let page = 0
+  it('deleteRoom 走 DELETE /api/v1/rooms/{id}，purge 时带 ?purge=1', async () => {
+    h.routes.push({
+      match: (u) => u.includes('/api/v1/rooms/room-1'),
+      handle: () => json({ ok: true, roomId: 'room-1', purged: false }),
+    })
+    const session: ChatSession = {
+      backendId: 'guest-chat-oidc',
+      baseUrl: BASE,
+      clientId: 'onenav-chat',
+      identity: { kind: 'user', id: 'u-1', username: 'rich', role: 'admin', isAdmin: true },
+      accessToken: 'access-admin',
+      refreshToken: 'refresh-1',
+      expiresAt: 0,
+      scopes: ['chat.read', 'chat.write'],
+    }
+    await h.backend.deleteRoom!(session, 'room-1')
+    expect(h.calls.at(-1)?.url).toContain('/api/v1/rooms/room-1')
+    expect(h.calls.at(-1)?.url).not.toContain('purge')
+    expect(h.calls.at(-1)?.init?.method).toBe('DELETE')
+
+    await h.backend.deleteRoom!(session, 'room-1', { purge: true })
+    expect(h.calls.at(-1)?.url).toContain('?purge=1')
+  })
+
+  it('游标推进：两页拼起来不漏不重，nextCursor 原样回传给服务端', async () => {    let page = 0
     h.routes.push({
       match: (u) => u.includes('/messages'),
       handle: () => {

@@ -72,6 +72,7 @@ const CAPABILITIES: ChatCapabilities = {
   canLock: true,
   canCreateRoom: true,
   canExport: true,
+  canDeleteRoom: true,
 }
 
 /** 只按 MIME 前缀判断，交给服务端再做真实类型嗅探 */
@@ -301,7 +302,8 @@ export function createGuestChatOidcBackend(overrides: Partial<GuestChatDeps> = {
     },
 
     async listRooms(session): Promise<ChatRoomSummary[]> {
-      const rooms = await authorized<ChatRoomSummary[]>(session, '/api/v1/rooms?limit=50')
+      // 一次多拿点：房间多了之后靠页面本地搜索过滤，避免翻页
+      const rooms = await authorized<ChatRoomSummary[]>(session, '/api/v1/rooms?limit=500')
       return Array.isArray(rooms) ? rooms : []
     },
 
@@ -375,6 +377,23 @@ export function createGuestChatOidcBackend(overrides: Partial<GuestChatDeps> = {
       return authorized<ChatRoomSummary>(
         session,
         `/api/v1/rooms/${encodeURIComponent(roomId)}/${locked ? 'lock' : 'unlock'}`,
+        { method: 'POST' },
+      )
+    },
+
+    /** 删除房间：默认下线（可恢复），purge=true 彻底删除（仅管理员） */
+    async deleteRoom(session, roomId, opts): Promise<void> {
+      const query = opts?.purge ? '?purge=1' : ''
+      await authorized<unknown>(session, `/api/v1/rooms/${encodeURIComponent(roomId)}${query}`, {
+        method: 'DELETE',
+      })
+    },
+
+    /** 恢复被下线的房间 */
+    async restoreRoom(session, roomId): Promise<ChatRoomSummary> {
+      return authorized<ChatRoomSummary>(
+        session,
+        `/api/v1/rooms/${encodeURIComponent(roomId)}/restore`,
         { method: 'POST' },
       )
     },
