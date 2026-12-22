@@ -26,6 +26,7 @@ createRoot(document.getElementById('root')!).render(
         accent={meta.accent}
         icon={meta.icon}
         component={ChatApp}
+        sync={meta.sync}
         onBack={goBack}
       />
     </div>

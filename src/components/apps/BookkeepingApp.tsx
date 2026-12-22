@@ -36,7 +36,6 @@ import {
 import { mergePrices } from '@/lib/bookkeeping-price'
 // 记账数据走独立库 + zen-fs-config 数据同步组（不再随主库/配置同步）
 import { BOOKKEEPING_SYNCED_EVENT, isBookkeepingGroupReady } from '@/lib/bookkeeping-sync'
-import { RS_SYNCED_EVENT } from '@/lib/app-host-sync'
 import BookkeepingSyncPanel from './bookkeeping/BookkeepingSyncPanel'
 
 // 单据类型（TxRecord / PriceRecord / OrderRecord / BookkeepingRecord）与存储函数
@@ -1020,9 +1019,8 @@ export default function BookkeepingApp() {
   }, [])
 
   // ── 同步完成后的重新读取 ──
-  // 1) bookkeeping:synced：记账数据组完成一次双向同步（远端数据已落到独立库）；
-  // 2) onenav:rs-synced：主库（配置同步）完成一次同步——只用于补迁移历史 bk: 文档，
-  //    记账新数据不再走主库，这里重读是幂等的。
+  // 只监听 bookkeeping:synced：记账数据组完成一次双向同步（远端数据已落到独立库）。
+  // （早期还监听主库的 onenav:rs-synced 补迁移历史 bk: 文档；应用页已不做主库同步，该事件不再发生，故移除。）
   useEffect(() => {
     const onSynced = () => {
       void reloadRecords().catch(() => {
@@ -1030,10 +1028,8 @@ export default function BookkeepingApp() {
       })
     }
     window.addEventListener(BOOKKEEPING_SYNCED_EVENT, onSynced)
-    window.addEventListener(RS_SYNCED_EVENT, onSynced)
     return () => {
       window.removeEventListener(BOOKKEEPING_SYNCED_EVENT, onSynced)
-      window.removeEventListener(RS_SYNCED_EVENT, onSynced)
     }
   }, [reloadRecords])
 

@@ -1,29 +1,32 @@
 /**
- * 独立应用页（apps/<id>/index.html）的 RemoteStorage 同步引导。
+ * 独立应用页（apps/<id>/index.html）的 RemoteStorage 引导。
  *
- * 背景：书签、配置与各应用数据（bookkeeping、golf 等）都存 PouchDB，同步引擎（universal-sync-v2）
- * 对整库做双向同步。但每个独立应用页是各自独立的 Vite 入口 / 独立 JS 模块实例，页面本身从不
- * 建立 RemoteStorage 连接，导致 remotestorage-sync.ts 的模块级 `isConfigured` 恒为 false，
- * 各应用写后调用的 `scheduleAutoSync`（内部 `if (isRemoteStorageConfigured())`）永远被跳过
- * → 应用数据只落本地 PouchDB，从不 push 到 RemoteStorage 后端。
+ * 前提：应用页是各自独立的 Vite 入口 / 独立 JS 模块实例，页面本身从不建立 RemoteStorage 连接。
+ * 需要连/同步的页面由 `AppMeta.sync`（见 components/apps/manifest.ts）声明，AppHost 据此决定：
+ *  - `off`：不调用本函数，页面完全不碰 RemoteStorage（大多数纯本地应用）；
+ *  - `connect`：`{ syncMainDb: false, reportStatus: false }`——只建立连接，让页面自己能读 RS 文件
+ *    （设备监控、文件浏览器读 ufs-nodes/ 遥测），**不跑主库同步**、不显示胶囊；
+ *  - `full`：默认选项——连接 + 主库（书签 + 配置）一次初始双向同步 + 进度胶囊，
+ *    只给真正读写主库的页面用。应用自身数据（记账/冰箱/日历…）走各自的 zen-fs-config 数据组，
+ *    与本流程无关。
  *
  * 本函数在应用页挂载时由 AppHost 调用一次。它**不阻塞页面渲染**：
  * 应用主体先用本地缓存数据打开，连接与初始同步在后台跑，进度写入全局同步状态 store
- * （见 lib/sync-status.ts，由 AppHost 渲染的 SyncStatusChip 展示）。流程：
+ * （见 lib/sync-status.ts，由 AppHost 在 `full` 模式下渲染的 SyncStatusChip 展示）。流程：
  *  0. getRemoteStorage()：先建立 remotestoragejs 实例，让 wireclient 从自己的 localStorage
  *     （remotestorage:wireclient）恢复连接——凭据可能只存在那里，而 onenav:rs-credentials 缺失；
  *  1. 完全没有凭据 → 返回 true（本地/WebDAV 模式，不发起同步）；
  *  2. 有凭据 →
- *     a. ensureStorageReady()：等连接就绪，使后续 scheduleAutoSync 里的
- *        getStorageCredentials() 有值；
- *     b. syncToRemoteStorage()：做一次初始双向同步——
- *        · 把 `isConfigured` 置 true（修复「写后不同步」的核心）；
- *        · pull 远端数据进 PouchDB（应用首次打开即可见跨设备数据）；
- *        · push 本地数据到远端（把本地已有应用数据首次上云）。
- *  3. 无论成功、失败还是无凭据，最终都派发 RS_SYNCED_EVENT，让应用重读本地库
- *     （成功时远端数据可能已 pull 进来，界面需要刷新）。
+ *     a. ensureStorageReady()：等连接就绪，使 getStorageCredentials() 有值
+ *        （connect 模式到这一步就结束）；
+ *     b. syncMainDb 时再 syncToRemoteStorage()：做一次初始双向同步——
+ *        · 把 `isConfigured` 置 true；
+ *        · pull 远端数据进 PouchDB（主页首次打开即可见跨设备数据）；
+ *        · push 本地数据到远端。
+ *  3. 无论成功、失败还是无凭据，最终都派发 RS_SYNCED_EVENT，让页面重读本地数据
+ *     （connect 模式下设备监控靠它把「加载中」落成「已连接 / 未连接」）。
  *
- * @returns true：RS 同步已就绪（含无凭据场景）；false：同步失败（应用仍以本地模式运行，不阻塞）。
+ * @returns true：RS 已就绪（含无凭据场景）；false：主库同步失败（应用仍以本地模式运行，不阻塞）。
  */
 import { getRemoteStorage } from '@/lib/remotestorage-connection'
 import { syncToRemoteStorage, ensureStorageReady } from '@/lib/remotestorage-sync'
@@ -54,7 +57,23 @@ function isAlreadySyncingError(e: unknown): boolean {
   return String((e as any)?.message ?? e).includes('正在进行')
 }
 
-export async function bootstrapAppRemoteStorage(): Promise<boolean> {
+export interface AppHostSyncOptions {
+  /**
+   * 是否顺带做一次主库（书签 + 配置）双向同步，默认 true。
+   * 应用页（AppHost 的 `sync: 'connect'`）传 false：只建立连接，让页面能读 RS 上的文件
+   * （如 ufs-nodes/ 遥测），不拉/推书签库——应用页并不读主库，那趟同步纯属白跑。
+   */
+  syncMainDb?: boolean
+  /** 是否写全局同步状态（SyncStatusChip 消费）。默认 true；不渲染胶囊的页面传 false。 */
+  reportStatus?: boolean
+}
+
+export async function bootstrapAppRemoteStorage(opts: AppHostSyncOptions = {}): Promise<boolean> {
+  const { syncMainDb = true, reportStatus = true } = opts
+  const report: typeof updateSyncStatus = (state) => {
+    if (reportStatus) updateSyncStatus(state)
+  }
+
   // 先建立 remotestoragejs 实例：wireclient 会从自己的 localStorage（remotestorage:wireclient）
   // 异步恢复 href+token 并触发 connected，从而让 getStorageCredentials() 有值。
   // 这一步必须在判断凭据之前完成——否则当 onenav:rs-credentials 缺失（老用户/新部署）
@@ -64,7 +83,7 @@ export async function bootstrapAppRemoteStorage(): Promise<boolean> {
   // 连接阶段先给页面一个「正在连接后端」的状态（有凭据痕迹才显示，避免本地模式无谓转圈）。
   const hinted = hasCredentialHint()
   if (hinted) {
-    updateSyncStatus({
+    report({
       status: 'syncing',
       phase: undefined,
       message: '正在连接同步后端…',
@@ -90,17 +109,25 @@ export async function bootstrapAppRemoteStorage(): Promise<boolean> {
     }
     if (hinted) {
       // 有凭据痕迹却连不上：给出可见提示（页面仍可用本地数据）
-      updateSyncStatus({ status: 'error', message: '未连接到同步后端，当前使用本地数据', ratio: 1 })
+      report({ status: 'error', message: '未连接到同步后端，当前使用本地数据', ratio: 1 })
     }
     notifyDataChanged()
     return true // 无凭据：应用按本地/WebDAV 模式工作
+  }
+
+  // 仅连接模式（sync: 'connect'）：凭据已就绪，页面自己去读 RS 文件（如 ufs-nodes/）；
+  // 主库（书签 + 配置）跟这类页面无关，跳过 pull/push——省一次无意义的整库同步。
+  if (!syncMainDb) {
+    console.log('[app-host-sync] 仅连接模式（syncMainDb=false）：跳过主库同步')
+    notifyDataChanged()
+    return true
   }
 
   try {
     // 初始双向同步：pull 远端数据进 PouchDB + push 本地数据到远端
     const db = await getPouchDB()
     console.log('[app-host-sync] 开始初始双向同步（pull + push）…')
-    updateSyncStatus({ status: 'syncing', phase: 'pull', message: '已连接，开始同步…', ratio: 0 })
+    report({ status: 'syncing', phase: 'pull', message: '已连接，开始同步…', ratio: 0 })
     // 显式传 onProgress：本处 showToast=false，若不传 onProgress 则 pull 阶段
     // （远端发现多少文件、读入多少、待写入多少）完全没有日志，无法判断是否真的拉到了数据。
     await syncToRemoteStorage(db, creds, {
@@ -120,7 +147,7 @@ export async function bootstrapAppRemoteStorage(): Promise<boolean> {
   } catch (e) {
     console.error('[app-host-sync] RemoteStorage 初始同步失败（已忽略，继续本地模式）:', e)
     if (!isAlreadySyncingError(e)) {
-      updateSyncStatus({ status: 'error', message: '同步失败，当前使用本地数据', ratio: 1 })
+      report({ status: 'error', message: '同步失败，当前使用本地数据', ratio: 1 })
     }
     return false
   } finally {

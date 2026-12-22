@@ -9,7 +9,7 @@
 // 关键：getRemoteStorage() 必须在凭据判断之前调用，让 wireclient 从 remotestorage:wireclient
 // 恢复连接，覆盖 onenav:rs-credentials 缺失但 remotestorage:wireclient 仍有数据的场景。
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const h = vi.hoisted(() => ({
   // ensureStorageReady 返回的凭据（null = 无可用凭据）
@@ -24,6 +24,14 @@ const h = vi.hoisted(() => ({
   syncError: false,
   // getPouchDB 是否被调用
   pouchCalls: 0,
+  // 写入全局同步状态的次数（SyncStatusChip 的数据源）
+  statusWrites: 0,
+}))
+
+vi.mock('@/lib/sync-status', () => ({
+  updateSyncStatus: () => {
+    h.statusWrites++
+  },
 }))
 
 vi.mock('@/lib/remotestorage-connection', () => ({
@@ -50,7 +58,35 @@ vi.mock('@/lib/pouchdb', () => ({
   },
 }))
 
-import { bootstrapAppRemoteStorage } from './app-host-sync'
+import { bootstrapAppRemoteStorage, RS_SYNCED_EVENT } from './app-host-sync'
+
+/**
+ * 本套测试跑在 node 环境（没有 window / CustomEvent），而 notifyDataChanged 用它们派发事件。
+ * 用桩替换这两个全局，收集派发出去的事件名，验证「结束一次引导必定通知页面」。
+ */
+function captureSyncedEvents(): string[] {
+  const seen: string[] = []
+  vi.stubGlobal(
+    'CustomEvent',
+    class {
+      type: string
+      constructor(type: string) {
+        this.type = type
+      }
+    },
+  )
+  vi.stubGlobal('window', {
+    dispatchEvent: (e: { type: string }) => {
+      seen.push(e.type)
+      return true
+    },
+  })
+  return seen
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 beforeEach(() => {
   h.readyCreds = null
@@ -59,6 +95,7 @@ beforeEach(() => {
   h.ensureReadyCalls = 0
   h.syncError = false
   h.pouchCalls = 0
+  h.statusWrites = 0
 })
 
 describe('bootstrapAppRemoteStorage（AppHost 挂载时的 RS 同步引导）', () => {
@@ -95,5 +132,40 @@ describe('bootstrapAppRemoteStorage（AppHost 挂载时的 RS 同步引导）', 
     h.syncError = true
     await expect(bootstrapAppRemoteStorage()).resolves.toBe(false)
     expect(h.syncCalls).toHaveLength(1)
+  })
+
+  it('C-4 connect 模式（syncMainDb=false）：只连接不跑主库同步，不写同步状态，仍派发 RS_SYNCED_EVENT', async () => {
+    h.readyCreds = { href: 'https://rs.test/me', token: 'tok-abc' }
+    const events = captureSyncedEvents()
+    const ok = await bootstrapAppRemoteStorage({ syncMainDb: false, reportStatus: false })
+    expect(ok).toBe(true)
+    // 连接该做的两步照做（设备监控靠凭据读 ufs-nodes/）
+    expect(h.remoteStorageCalls).toBe(1)
+    expect(h.ensureReadyCalls).toBe(1)
+    // 但主库（书签/配置）不碰：既不取主库，也不发起同步
+    expect(h.pouchCalls).toBe(0)
+    expect(h.syncCalls).toHaveLength(0)
+    // 页面靠这个事件把「加载中」落成「已连接」/重读数据
+    expect(events).toEqual([RS_SYNCED_EVENT])
+    // 不写同步状态 → 页面上不会出现「同步中 / 同步失败」
+    expect(h.statusWrites).toBe(0)
+  })
+
+  it('C-5 connect 模式无凭据：仍返回 true 并派发事件（页面据此落成「未连接」）', async () => {
+    h.readyCreds = null
+    const events = captureSyncedEvents()
+    await expect(bootstrapAppRemoteStorage({ syncMainDb: false, reportStatus: false })).resolves.toBe(true)
+    expect(h.ensureReadyCalls).toBe(1)
+    expect(h.pouchCalls).toBe(0)
+    expect(h.syncCalls).toHaveLength(0)
+    expect(events).toEqual([RS_SYNCED_EVENT])
+    expect(h.statusWrites).toBe(0)
+  })
+
+  it('C-6 full 模式（缺省选项）：照旧写同步状态，供 SyncStatusChip 展示', async () => {
+    h.readyCreds = { href: 'https://rs.test/me', token: 'tok-abc' }
+    await bootstrapAppRemoteStorage()
+    expect(h.syncCalls).toHaveLength(1)
+    expect(h.statusWrites).toBeGreaterThan(0)
   })
 })

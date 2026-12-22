@@ -2,7 +2,7 @@
 // 状态机：loading / error（含「去连接」引导）/ empty / data。
 // 手动刷新（Q6：无自动刷新）；在线徽标；磁盘子卡片 + 分区映射；敏感字段密码遮罩 + 点击揭示（Q8）。
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Server,
   RefreshCw,
@@ -35,6 +35,10 @@ export default function HostDiskApp() {
   const [diskFilter, setDiskFilter] = useState<DiskInfoFilter>('all')
   // 本机快照时间戳：非 null 表示当前画的是缓存（后端还没读到），读到后端后自动换成实时数据。
   const [cacheAt, setCacheAt] = useState<number | null>(null)
+  // 后台引导（建连接）是否已经结束：结束后仍读不到就不再等，直接落成「未连接」面板。
+  // 用它而不是只看事件：引导可能比本页首次读取更快（connect 模式只建连接，不跑主库同步），
+  // 此时事件先到、随后的读取失败若还置 loading，就会永远停在「加载中…」。
+  const bootFinished = useRef(false)
 
   const load = useCallback(async () => {
     setErrorMsg('')
@@ -90,8 +94,9 @@ export default function HostDiskApp() {
       // 有缓存时继续显示缓存内容，只在顶部提示「未连上/读取失败」，不整页报错。
       if (!showedCache) {
         // 未连接不是最终结论：应用页挂载时后台 bootstrap 可能仍在连接中（页面不再等它）。
-        // 先保持加载态，等 RS_SYNCED_EVENT 明确「有凭据 → 重新拉」/「无凭据 → 才落成未连接面板」。
-        setState(e instanceof RsNotConnectedError ? 'loading' : 'error')
+        // 先保持加载态，等 RS_SYNCED_EVENT 明确「有凭据 → 重新拉」/「无凭据 → 才落成未连接面板」；
+        // 若引导已结束（事件先到），则本次读取失败就是结论，直接落成未连接面板。
+        setState(e instanceof RsNotConnectedError && !bootFinished.current ? 'loading' : 'error')
       }
     }
   }, [])
@@ -104,6 +109,7 @@ export default function HostDiskApp() {
   // 页面据此把缓存内容换成同步后的最新数据。
   useEffect(() => {
     const onSynced = () => {
+      bootFinished.current = true
       const creds = getStorageCredentials() || getSavedStorageCredentials()
       if (creds) {
         void load()

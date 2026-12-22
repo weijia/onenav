@@ -192,7 +192,7 @@ export function isAppVisible(meta: AppMeta, apps?: Record<string, { hidden: bool
 ## 9. 如何新增一个小应用（扩展指南）
 
 1. 在 `apps/<id>/` 下新建 `index.html`（`<script type="module" src="./entry.tsx">`）与 `entry.tsx`（默认导出页面组件，挂载 `<AppHost component={XxxApp} …/>`；如需本地数据用 `useAppData`）。
-2. 在 `src/components/apps/manifest.ts` 的 `APP_MANIFEST` 追加一项（仅元数据：`id/name/icon/accent/description/entry`）。
+2. 在 `src/components/apps/manifest.ts` 的 `APP_MANIFEST` 追加一项（仅元数据：`id/name/icon/accent/description/entry/sync`）。
 3. **无需手动改 vite 配置**——`vite.config.ts` 已自动发现 `apps/*/index.html` 作为独立入口。
 4. 无需改 MainPage / Settings / 路由——可见性与入口自动生效，默认显示在常用页。
 5. 如需默认隐藏，在清单项加 `defaultHidden: true`（用户仍可在设置里打开）。
@@ -341,3 +341,23 @@ Jingle Bells（1857）是公有领域，圣诞歌 mp3 几乎都有版权，所�
 - 运行期（dev 5199）：首页「可用应用」出现「圣诞树」卡片 → 进入后树在自转、有飘雪与彩灯 →
   输入名字生成链接，地址栏同步为 `?to=…` → 复制后在新标签打开，标题与飘带都显示「某某某 圣诞快乐」→
   拖动旋转、滚轮缩放、双击复位、音乐开关均正常。
+
+## 15. 应用页的 RemoteStorage 同步模式（`AppMeta.sync`）
+
+应用页默认**不碰 RemoteStorage**：`AppHost` 以前对所有应用页无条件做「建连接 + 主库双向同步 + 进度胶囊」，
+导致圣诞树、鱼缸这类页面也去拉一遍书签库，失败还在底部弹「同步失败」。现在由清单显式声明：
+
+| 模式 | 建连接 | 主库（书签+配置）双向同步 | 进度胶囊 | 用途 |
+| --- | --- | --- | --- | --- |
+| `off`（缺省） | ✗ | ✗ | ✗ | 纯本地 / 走外部服务；连同步代码都不下载 |
+| `connect` | ✓ | ✗ | ✗ | 页面自己要读 RS 文件（`ufs-nodes/` 遥测） |
+| `full` | ✓ | ✓ | ✓ | 真正读写书签/配置主库的页面（当前无） |
+
+实现要点：
+
+- `AppHost` 只在 `sync !== 'off'` 时**动态 import** `@/lib/app-host-sync`——off 页面连 remotestorage 相关 chunk 都不会下载（`AppHost-*.js` 里只剩 `import(...)`，5.2KB → 3.8KB）。
+- `bootstrapAppRemoteStorage({ syncMainDb, reportStatus })`：`connect` 传 `syncMainDb: false`——`ensureStorageReady()` 之后就派发 `RS_SYNCED_EVENT`，**不** `getPouchDB()`、**不** `syncToRemoteStorage()`；`reportStatus: false` 时不写全局同步状态（没有胶囊可展示）。
+- 应用自身数据（记账 / 冰箱 / 日历 / 点菜 / 文件目录 …）走各自的 zen-fs-config 数据组，与本字段无关，所以它们都是 `off`。
+- 当前非 off 的两个：`hostmonitor`、`filebrowser`——都要读 `ufs-nodes/` 遥测（设备监控靠 `RS_SYNCED_EVENT` 把「加载中」落成「已连接 / 未连接」）。`apps/note-editor` 是独立 HTML，不走 AppHost。
+- 记账页原先还监听主库的 `onenav:rs-synced`（补迁移历史 `bk:` 文档），已随主库同步一起移除，只保留自己的 `bookkeeping:synced`。
+- `src/components/apps/manifest.test.ts` 锁住现状：每项必须声明合法取值；非 off 集合恰为 `['filebrowser','hostmonitor']`；没有 `full`。
