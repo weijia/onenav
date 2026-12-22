@@ -281,3 +281,63 @@ OLED 长期亮同一个像素会留影，鱼缸是"可能被挂几小时"的应�
 判定规则：凡是"位置写死 + 高对比 + 长时间存在"的元素都算烧屏源。新增覆盖层时先问一句
 「它会不会跟画面一起动、会不会在黑屏前自己消失」，两条都不满足就不要直接 `absolute top-0`。
 
+
+## 14. 圣诞树（christmas-tree）
+
+需求：一棵**能转的 3D 圣诞树**（粒子 + 背景音乐），并且可以输入名字生成一条链接，别人打开就能在树上看到
+「某某某 圣诞快乐」。
+
+### 14.1 文件与分工
+
+| 文件 | 职责 |
+| --- | --- |
+| `apps/christmas-tree/{index.html,entry.tsx}` | 独立页面入口（`AppHost` + 本应用组件），与其它应用同一套 MPA 约定 |
+| `src/components/apps/ChristmasTreeApp.tsx` | 页面外壳：画布区 + 底部面板（名字输入 / 生成链接 / 音乐与自转开关） |
+| `src/components/apps/christmas/tree3d/createTreeScene.ts` | 全部 three.js 逻辑（树、粒子、飘带、交互），React 侧不碰 three 细节 |
+| `src/components/apps/christmas/music.ts` | 背景音乐（Web Audio 现场合成） |
+| `src/lib/christmas/greeting-link.ts` | 名字清洗 / `?to=` 解析 / 链接生成，纯函数 |
+| `src/lib/christmas/greeting-link.test.ts` | 14 个用例覆盖清洗、往返、hash 清理、空名字 |
+
+three 走**动态 import**：主 bundle 与其它应用都不会因为本应用变大，只有打开这一页才下载 3D 代码。
+
+### 14.2 3D 场景的几个约定
+
+- **转的是树，不是相机**：`tree` 组（树冠 / 彩灯 / 礼物 / 顶星）绕自身竖轴转，相机固定在正前方。
+  拖动改 `yaw` + 松手惯性，空闲 3.2s 后自动慢转；竖向拖动改的是相机高度（俯仰观感），双击复位。
+  这样树顶金星与树底礼物不会因为「人绕着走」而跑位。
+- **彩灯是 GPU 粒子**：每层锥体表面按螺旋分布，`aColor/aSize/aPhase` 三个属性 + `uTime` 一个 uniform，
+  闪烁在顶点/片元着色器里算，主线程每帧不遍历粒子。`gl_PointSize` 有上限（44×DPR），
+  否则贴近相机的灯泡会糊成一团。
+- **飘雪同理**：`position.y = mod(y - t*speed, 12)` 在着色器里循环下落，左右按 `sin/cos + aPhase` 摆动，
+  顶部淡入、接近地面淡出，避免「凭空出现」。
+- **问候飘带是 Sprite**：永远面向相机，所以树转到任何角度名字都可读；`depthTest` 打开、位置放在树前，
+  前后遮挡关系仍然真实。换名字只重画一次 CanvasTexture，不重建场景。
+- **固定种子**（`mulberry32`）：树冠抖动、彩灯配色、礼物摆放每次都一样，截图与分享不会「这次长得不一样」。
+
+### 14.3 祝福链接为什么只用 URL 参数
+
+名字只放在 `?to=<名字>` 里，**不写库、不过同步组**。原因：祝福链接是发给**别人**的，对方可能没有本机的
+PouchDB / zen-fs-config 数据，只有一条 URL 是确定带得过去的。页面打开即读参数 → 飘带与标题直接显示，
+不依赖任何后端。生成本地链接时同时 `history.replaceState` 把地址栏换成带名字的 URL，刷新/收藏都能复现。
+
+- 名字清洗（`normalizeName`）：控制字符与 `<` `>` 换成空格、折叠空白、截断 20 字——画布与 DOM 都不接 HTML。
+- 名字只存本机 `localStorage['onenav:christmas:v1']`，作为下次输入的默认值；不参与跨设备同步。
+
+### 14.4 背景音乐：不加载音频文件
+
+Jingle Bells（1857）是公有领域，圣诞歌 mp3 几乎都有版权，所以在 `music.ts` 里用 Web Audio 现场合成：
+钟琴音色（正弦 + 2.01/3.02/4.98 倍非整数泛音，声音才像金属而不是纯正弦）+ 轻和弦 pad + 低音 + 雪橇铃噪声，
+一步一个八分音符用「提前 0.45s 调度」的 setInterval 循环，外加一条短延迟当混响、一个压缩器兜底防爆音。
+
+浏览器的自动播放策略要求**用户手势之后**才能出声，所以：页面挂载时不碰音频设备，首次 `pointerdown` /
+`keydown` 才创建 `AudioContext` 并开始播放；底部面板的「音乐」按钮可随时开关，
+关掉后本次会话不再自动起播。
+
+### 14.5 验证
+
+- `tsc -b`：通过；`eslint`：通过；`vitest run src/lib/christmas`：14 例通过。
+- `npm run build`：通过；`dist/apps/christmas-tree/index.html` 与 `dist/assets/app-christmas-tree-*.js` 独立产出，
+  `main-*.js` 中不含本应用代码。
+- 运行期（dev 5199）：首页「可用应用」出现「圣诞树」卡片 → 进入后树在自转、有飘雪与彩灯 →
+  输入名字生成链接，地址栏同步为 `?to=…` → 复制后在新标签打开，标题与飘带都显示「某某某 圣诞快乐」→
+  拖动旋转、滚轮缩放、双击复位、音乐开关均正常。

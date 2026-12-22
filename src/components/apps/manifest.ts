@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CalendarDays, Castle, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, UtensilsCrossed, Wallet } from 'lucide-react'
+import { CalendarDays, Castle, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, TreePine, UtensilsCrossed, Wallet } from 'lucide-react'
 
 /**
  * 内置小应用的轻量元信息。
@@ -124,6 +124,14 @@ export const APP_MANIFEST: AppMeta[] = [
     accent: 'from-cyan-500 to-sky-600',
     description: '开门看库存 · 订单 JSON 导入 · 到期提醒',
     entry: 'apps/fridge/index.html',
+  },
+  {
+    id: 'christmas-tree',
+    name: '圣诞树',
+    icon: TreePine,
+    accent: 'from-green-500 to-emerald-700',
+    description: '3D 圣诞树 · 飘雪彩灯 · 生成专属祝福链接',
+    entry: 'apps/christmas-tree/index.html',
   },
 ]
 
