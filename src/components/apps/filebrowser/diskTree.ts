@@ -132,6 +132,8 @@ export interface VolumeNode {
   /** 卷容量 / 剩余（字节）；文档里没写容量时都是 0，不冒充「空着」 */
   sizeBytes: number
   freeBytes: number
+  /** 剩余到底测到没有：离线条目只留下容量，剩余缺失时这里是 false（0 与「没测到」是两件事） */
+  freeKnown: boolean
   /** 剩余可用百分比；容量与「已用」都拿不到时为 null */
   percent: number | null
   band: SpaceBand
@@ -156,6 +158,8 @@ export interface DiskSegment {
   label: string
   sizeBytes: number
   freeBytes: number
+  /** 剩余测到没有：false = 只有容量（离线条目），百分比不能算 */
+  freeKnown: boolean
   percent: number | null
   band: SpaceBand
   offline: boolean
@@ -189,7 +193,9 @@ export interface DiskNode {
   /** 这块盘上已知卷的容量合计（字节）；一个都没读到就是 0 */
   sizeBytes: number
   freeBytes: number
-  /** 整盘剩余百分比；容量合计为 0 时为 null */
+  /** 合计里每一段的剩余都测到了才是 true：有一段只剩容量，盘级百分比就不可信 */
+  freeKnown: boolean
+  /** 整盘剩余百分比；容量合计为 0 或剩余没测全时为 null */
   percent: number | null
   band: SpaceBand
   /** 盘带分段（分区优先，已被分区覆盖的卷不再单列） */
@@ -251,6 +257,12 @@ export function gbToBytes(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? n * GB_BYTES : 0
 }
 
+/** 这个数到底有没有值：`null` / `''` 不算（`Number(null) === 0` 会把「没测到」伪装成 0）。 */
+function hasNumber(value: unknown): boolean {
+  if (value === null || value === undefined || value === '') return false
+  return Number.isFinite(Number(value))
+}
+
 /**
  * 剩余可用百分比（0–100 整数）。
  * 容量与剩余都在时按容量算；容量读不到才退回记录里的「已用百分比」；
@@ -260,10 +272,13 @@ export function freePercentOf(row: {
   sizeBytes?: number | null
   freeBytes?: number | null
   usedPercent?: number | null
+  /** 剩余没测到时传 false：容量在、剩余不在，不能算成「剩 0%」（那读起来就是满了） */
+  freeKnown?: boolean
 } = {}): number | null {
   const size = Number(row.sizeBytes) || 0
   const free = Number(row.freeBytes) || 0
   if (size > 0) {
+    if (row.freeKnown === false) return null
     if (free <= 0) return 0
     return Math.max(0, Math.min(100, Math.round((free / size) * 100)))
   }
@@ -474,9 +489,11 @@ export function diskSegmentsOf(disk: {
       null
     const sizeBytes = gbToBytes(logical?.sizeGB)
     const freeBytes = gbToBytes(logical?.freeSpaceGB)
+    const freeKnown = hasNumber(logical?.freeSpaceGB)
     const percent = freePercentOf({
       sizeBytes,
       freeBytes,
+      freeKnown,
       usedPercent: logical?.usagePercent ?? null,
     })
     const name = text(logical?.volumeName)
@@ -489,6 +506,7 @@ export function diskSegmentsOf(disk: {
       label: text(part.alias) || text(linked?.alias) || name || drive || '未命名',
       sizeBytes,
       freeBytes,
+      freeKnown,
       percent,
       band: freeBand(percent),
       offline: logical?.online === false,
@@ -504,6 +522,7 @@ export function diskSegmentsOf(disk: {
       label: vol.alias || (vol.drive ? `${vol.drive} 卷` : `卷 ${vol.volumeId.slice(0, 10)}`),
       sizeBytes: vol.sizeBytes,
       freeBytes: vol.freeBytes,
+      freeKnown: vol.freeKnown,
       percent: vol.percent,
       band: vol.band,
       offline: vol.offline,
@@ -608,7 +627,8 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
     const tel = rec?.telemetry || {}
     const sizeBytes = gbToBytes(tel.sizeGB)
     const freeBytes = gbToBytes(tel.freeSpaceGB)
-    const percent = freePercentOf({ sizeBytes, freeBytes, usedPercent: tel.usagePercent ?? null })
+    const freeKnown = hasNumber(tel.freeSpaceGB)
+    const percent = freePercentOf({ sizeBytes, freeBytes, freeKnown, usedPercent: tel.usagePercent ?? null })
     return {
       volumeId: id,
       drive,
@@ -622,6 +642,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       shardBases: tree?.shardBases,
       sizeBytes,
       freeBytes,
+      freeKnown,
       percent,
       band: freeBand(percent),
       offline: tel.online === false,
@@ -651,7 +672,9 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
       const known = segments.filter((seg) => seg.sizeBytes > 0)
       const sizeBytes = known.reduce((n, seg) => n + seg.sizeBytes, 0)
       const freeBytes = known.reduce((n, seg) => n + seg.freeBytes, 0)
-      const percent = freePercentOf({ sizeBytes, freeBytes })
+      // 盘级剩余：只要有一段只留下容量（离线条目），合计剩余就不可信，宁可整块盘写「占比未知」
+      const freeKnown = known.every((seg) => seg.freeKnown !== false)
+      const percent = freePercentOf({ sizeBytes, freeBytes, freeKnown })
       // 这块盘上任意一条容量被遥测覆盖过：留最新那次采集时间，盘头据此标「遥测」
       let telemetryAtMs: number | undefined
       const noteTelemetry = (at: number | undefined) => {
@@ -673,6 +696,7 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         manual: disk.manual === true,
         sizeBytes,
         freeBytes,
+        freeKnown,
         percent,
         band: freeBand(percent),
         segments,

@@ -266,6 +266,7 @@ describe('partitionBuckets', () => {
       serialSource: 'none',
       sizeBytes: 0,
       freeBytes: 0,
+      freeKnown: true,
       percent: null,
       band: 'unknown',
       offline: false,
@@ -292,6 +293,16 @@ describe('容量 / 盘号 / 盘带分段（对齐 zip-browser 磁盘页口径）
     expect(freePercentOf({ usedPercent: 60 })).toBe(40)
     expect(freePercentOf({})).toBeNull()
     expect(freePercentOf({ sizeBytes: 0, freeBytes: 0, usedPercent: null })).toBeNull()
+  })
+
+  it('剩余没测到（离线条目只留了容量）时不给百分比，不拿 0 冒充「满了」', () => {
+    // 重建出来的离线条目：sizeGB 在、freeSpaceGB 缺
+    expect(freePercentOf({ sizeBytes: 100, freeBytes: 0, freeKnown: false })).toBeNull()
+    expect(freeBand(freePercentOf({ sizeBytes: 100, freeBytes: 0, freeKnown: false }))).toBe('unknown')
+    // 真测到 0（盘真的满了）还是 0%
+    expect(freePercentOf({ sizeBytes: 100, freeBytes: 0, freeKnown: true })).toBe(0)
+    // 不传 freeKnown 的老调用按「已测到」处理，行为不变
+    expect(freePercentOf({ sizeBytes: 100, freeBytes: 0 })).toBe(0)
   })
 
   it('颜色档：50 以上 ok / 20–49 warn / 20 以下 low / 不知道 unknown', () => {
@@ -322,6 +333,7 @@ describe('容量 / 盘号 / 盘带分段（对齐 zip-browser 磁盘页口径）
       serialSource: 'none',
       sizeBytes: 0,
       freeBytes: 0,
+      freeKnown: true,
       percent: null,
       band: 'unknown',
       offline: false,
@@ -439,5 +451,67 @@ describe('buildDiskTree：盘级容量与盘带', () => {
     expect(d.percent).toBeNull()
     expect(d.band).toBe('unknown')
     expect(blank.totals).toEqual({ sizeBytes: 0, freeBytes: 0 })
+  })
+})
+
+describe('离线条目：只有容量、剩余缺失（2026-12-23 重建的 D/E/I、F/G/H）', () => {
+  const doc: HostDisksDoc = {
+    hosts: [
+      {
+        hostId: 'h4',
+        hostname: 'HOST4',
+        disks: [
+          {
+            serial: 'WD-WCAZAK926835',
+            deviceId: '\\\\.\\PHYSICALDRIVE1',
+            model: 'WDC WD20EARX',
+            logicalDisks: [
+              { deviceId: 'D:', sizeGB: 195.31, online: false },
+              { deviceId: 'E:', sizeGB: 1179.42, online: false },
+            ],
+            volumes: ['v-d', 'v-e'],
+          },
+        ],
+      },
+    ],
+    volumes: [
+      { volumeId: 'v-d', drive: 'D:', telemetry: { sizeGB: 195.31, online: false } },
+      { volumeId: 'v-e', drive: 'E:', telemetry: { sizeGB: 1179.42, online: false } },
+    ],
+  }
+  const disk = buildDiskTree(doc, []).hosts[0].disks[0]
+
+  it('分区行：容量留着，剩余说「未知」，不显示 0%', () => {
+    const [d, e] = disk.segments
+    expect(d.sizeBytes).toBe(195.31 * 1024 ** 3)
+    expect(d.freeKnown).toBe(false)
+    expect(d.percent).toBeNull()
+    expect(d.band).toBe('unknown')
+    expect(d.offline).toBe(true)
+    expect(e.percent).toBeNull()
+  })
+
+  it('盘级：容量合计照算，剩余合计不可信 → 整块盘占比未知', () => {
+    expect(disk.sizeBytes).toBe(195.31 * 1024 ** 3 + 1179.42 * 1024 ** 3)
+    expect(disk.freeBytes).toBe(0)
+    expect(disk.freeKnown).toBe(false)
+    expect(disk.percent).toBeNull()
+    expect(disk.band).toBe('unknown')
+  })
+
+  it('真测到 0 剩余的卷仍然是 0%（跟「没测到」区分开）', () => {
+    const full = buildDiskTree(
+      {
+        hosts: [
+          { hostId: 'h5', hostname: 'HOST5', disks: [{ serial: 'SN-F', logicalDisks: [{ deviceId: 'F:', sizeGB: 10, freeSpaceGB: 0 }] }] },
+        ],
+        volumes: [],
+      },
+      [],
+    )
+    const seg = full.hosts[0].disks[0].segments[0]
+    expect(seg.freeKnown).toBe(true)
+    expect(seg.percent).toBe(0)
+    expect(seg.band).toBe('low')
   })
 })
