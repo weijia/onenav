@@ -5,7 +5,9 @@
  * 边界与容错（对齐 FreeLLMAPI 接入约定）：
  *  - 浏览器不能直连上游（无 CORS），必须经自建 CORS 转发；代理地址可在页面设置里改，
  *    默认指向 tencent-225 上的 `/proxy/llm`。密钥只留在服务器端，前端不持有、不打印。
- *  - 模型链：首选 `qwen3.8-flash-next`；429（额度）立刻换下一个，不在同一模型原地重试；
+ *  - 模型链：纯文字首选 `qwen3.8-flash-next`；有图片时改走视觉链（网关里真正支持
+ *    image_url 的模型，实测 `qwen2.5-vl-72b`、`gemini-3.5-flash-lite` 可用）。
+ *    429（额度）立刻换下一个，不在同一模型原地重试；
  *    502/503/上游抖动/超时按 2s → 5s → 10s 退避重试，最多 3 次。
  *  - 不假设 function calling / JSON schema；结构化靠提示词约束 + 本地宽松解析 + 归一化校验。
  *  - `reasoning_content` 是思考过程，不得当正文；正文为空但有思考内容时判定为「只吐思考」，换模型。
@@ -22,8 +24,15 @@ const PROXY_KEY = 'onenav:life-log:proxy'
 /** CORS 转发端点（Caddy 路由 → freellmapi:3001），密钥在服务端注入 */
 const DEFAULT_PROXY = 'https://tencent-225.weijia.net.eu.org/proxy/llm'
 
-/** 模型选型链（实测口径，额度/上游状态会变，遇 429/503 按顺序换） */
+/** 纯文字模型链（实测口径，额度/上游状态会变，遇 429/503 按顺序换） */
 const MODEL_CHAIN = ['qwen3.8-flash-next', 'llama-3.2-3b-instruct', 'mistral-small-3.1-24b']
+
+/**
+ * 视觉模型链：图片必须走这里。网关对 text-only 模型配图片会直接 422，
+ * 所以要显式点名支持 vision 的模型；实测 `gemini-3.5-flash-lite` 对中文小票识别最准，
+ * `qwen2.5-vl-72b` 次之（额度易被打满），glm-4.6v / llama-3.2-vision 只作弱兜底（常 429）。
+ */
+const VISION_MODEL_CHAIN = ['gemini-3.5-flash-lite', 'qwen2.5-vl-72b', 'glm-4.6v-flash', 'llama-3.2-11b-vision']
 
 /** 单次请求超时（免费池偶尔单次要 40s 以上） */
 const REQUEST_TIMEOUT_MS = 90_000
@@ -88,7 +97,7 @@ async function callOneModel(model: string, messages: ChatMessage[]): Promise<str
     const res = await fetch(getProxyUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, max_tokens: 400, temperature: 0.8, stream: false }),
+      body: JSON.stringify({ model, messages, max_tokens: 1024, temperature: 0.2, stream: false }),
       signal: controller.signal,
     })
     let body: ChatCompletionResponse = {}
@@ -135,8 +144,10 @@ export async function recognizeBill(input: { text?: string; imageDataUrl?: strin
   ]
 
   let lastError: unknown = null
+  // 有图 → 视觉链；纯文字 → 文字链（网关不支持给 text-only 模型配图片）
+  const chain = input.imageDataUrl ? VISION_MODEL_CHAIN : MODEL_CHAIN
 
-  for (const model of MODEL_CHAIN) {
+  for (const model of chain) {
     let jitterAttempt = 0
     // 抖动类错误在同一模型上退避重试；429 直接跳出模型链换模型
     while (jitterAttempt <= MAX_JITTER_RETRY) {
