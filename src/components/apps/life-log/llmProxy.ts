@@ -3,8 +3,8 @@
  * 把菜单 / 账单照片或文字解析为可导入的点菜记录（DishOrder 契约）。
  *
  * 边界与容错（对齐 FreeLLMAPI 接入约定）：
- *  - 浏览器不能直连上游（无 CORS），必须经同源部署的 CORS 代理；代理地址可在页面设置里改，
- *    默认 `/proxy/llm`。密钥只留在代理服务端，前端不持有、不打印。
+ *  - 浏览器不能直连上游（无 CORS），必须经自建 CORS 转发；代理地址可在页面设置里改，
+ *    默认指向 tencent-225 上的 `/proxy/llm`。密钥只留在服务器端，前端不持有、不打印。
  *  - 模型链：首选 `qwen3.8-flash-next`；429（额度）立刻换下一个，不在同一模型原地重试；
  *    502/503/上游抖动/超时按 2s → 5s → 10s 退避重试，最多 3 次。
  *  - 不假设 function calling / JSON schema；结构化靠提示词约束 + 本地宽松解析 + 归一化校验。
@@ -19,7 +19,8 @@ import {
 } from '@/components/apps/dish-order/format'
 
 const PROXY_KEY = 'onenav:life-log:proxy'
-const DEFAULT_PROXY = '/proxy/llm'
+/** CORS 转发端点（Caddy 路由 → freellmapi:3001），密钥在服务端注入 */
+const DEFAULT_PROXY = 'https://tencent-225.weijia.net.eu.org/proxy/llm'
 
 /** 模型选型链（实测口径，额度/上游状态会变，遇 429/503 按顺序换） */
 const MODEL_CHAIN = ['qwen3.8-flash-next', 'llama-3.2-3b-instruct', 'mistral-small-3.1-24b']

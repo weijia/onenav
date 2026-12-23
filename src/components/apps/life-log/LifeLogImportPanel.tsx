@@ -295,7 +295,7 @@ export default function LifeLogImportPanel({ onImported }: Props) {
 
       {/* 代理地址（密钥只在服务器端，前端不存） */}
       <details className="rounded-lg border border-white/10 bg-white/5 p-2 text-xs">
-        <summary className="cursor-pointer text-white/60">识别代理地址（默认 /proxy/llm）</summary>
+        <summary className="cursor-pointer text-white/60">识别代理地址（默认 tencent-225 的 /proxy/llm）</summary>
         <div className="mt-2 flex gap-2">
           <input
             value={proxy}
