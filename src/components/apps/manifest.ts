@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CalendarDays, Castle, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, TreePine, UtensilsCrossed, Wallet } from 'lucide-react'
+import { CalendarDays, Castle, ClipboardList, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, TreePine, UtensilsCrossed, Wallet } from 'lucide-react'
 
 /**
  * 应用页的 RemoteStorage 同步模式（AppHost 据此决定是否建立连接、是否跑主库同步、是否显示同步胶囊）：
@@ -152,6 +152,16 @@ export const APP_MANIFEST: AppMeta[] = [
     accent: 'from-cyan-500 to-sky-600',
     description: '开门看库存 · 订单 JSON 导入 · 到期提醒',
     entry: 'apps/fridge/index.html',
+    sync: 'off',
+  },
+  {
+    id: 'life-log',
+    name: '生活记录',
+    icon: ClipboardList,
+    accent: 'from-emerald-500 to-slate-700',
+    description: '花费 / 价格 / 冰箱统一视图 · 导入与照片识别',
+    entry: 'apps/life-log/index.html',
+    // 只读各模块自己的独立库与数据组，不碰书签/配置主库
     sync: 'off',
   },
   {

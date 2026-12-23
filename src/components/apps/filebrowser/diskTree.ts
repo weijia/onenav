@@ -759,6 +759,8 @@ export function buildDiskTree(doc: HostDisksDoc | null, manifests: ManifestView[
         // 文档里没有这条卷记录，容量就无从得知：全 0 + percent null，页面写「容量未知」
         sizeBytes: 0,
         freeBytes: 0,
+        // 清单里只有这条卷、没有磁盘文档：剩余容量无从得知，按未知处理（不写「剩 0%」）
+        freeKnown: false,
         percent: null,
         band: 'unknown',
         offline: false,
