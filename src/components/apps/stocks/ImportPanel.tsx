@@ -1,10 +1,11 @@
 /**
- * 关注股票的「导入」面板：粘贴 / 选文件 → 校验预览 → 选合并方式 → 落库；
- * 并提供「复制给 Agent 的提示词」。校验与合并逻辑全在 `@/lib/stocks-import`。
+ * 关注股票的「导入」面板：剪贴板/粘贴/选文件 → 校验预览 → 选合并方式 → 落库；
+ * 并提供「复制给 Agent 的提示词」。校验与合并逻辑全在 `@/lib/stocks-import`，
+ * 剪贴板嗅探在 `@/lib/stocks-clipboard`（同一个校验器，只提示不落库）。
  *
  * 这里刻意把话说明白：导入只增不删，`remove` 只有显式写出才会删。
  */
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { stockKey, type StockEntry } from '@/lib/stocks-model'
 import {
   STOCKS_AGENT_PROMPT,
@@ -14,6 +15,7 @@ import {
   type StocksImportSuccess,
   type StocksMergeMode,
 } from '@/lib/stocks-import'
+import { sniffStocksClipboard, type ClipboardSniff } from '@/lib/stocks-clipboard'
 
 interface Props {
   existing: StockEntry[]
@@ -23,11 +25,76 @@ interface Props {
   ) => { added: number; updated: number; kept: number; removed: number }
 }
 
+type ClipState =
+  | { kind: 'idle' }
+  /** 剪贴板里有股票清单，提示用户填入 */
+  | { kind: 'found'; text: string; info: ClipboardSniff }
+  /** 主动读了一次，但内容不是股票清单 */
+  | { kind: 'not-stocks' }
+  /** 浏览器还在等用户授权（首次打开面板时不弹框，等用户点按钮） */
+  | { kind: 'ask' }
+  /** 读了但被拒绝 / 浏览器不支持 */
+  | { kind: 'blocked' }
+
+/**
+ * 读一次剪贴板并判断是不是股票清单。
+ * silent=true：只在浏览器**已经授权**时读（面板一打开就想提示，但不能一打开就弹权限框）；
+ * silent=false：用户点了按钮，允许浏览器弹一次授权。
+ */
+async function readClipState(silent: boolean): Promise<ClipState> {
+  const api = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+  if (!api?.readText) return silent ? { kind: 'idle' } : { kind: 'blocked' }
+
+  if (silent) {
+    try {
+      const perm = await navigator.permissions?.query({ name: 'clipboard-read' as PermissionName })
+      if (!perm || perm.state !== 'granted') return { kind: 'ask' }
+    } catch {
+      // 不支持 permissions.query 的浏览器：不主动读，避免一打开就弹框
+      return { kind: 'ask' }
+    }
+  }
+
+  let value = ''
+  try {
+    value = await api.readText()
+  } catch {
+    return { kind: 'blocked' }
+  }
+
+  const info = sniffStocksClipboard(value)
+  if (!info) return silent ? { kind: 'ask' } : { kind: 'not-stocks' }
+  return { kind: 'found', text: value.trim(), info }
+}
+
 export default function ImportPanel({ existing, onApply }: Props) {
   const [text, setText] = useState('')
   const [mode, setMode] = useState<StocksMergeMode>('merge')
   const [parsed, setParsed] = useState<StocksImportResult | null>(null)
   const [message, setMessage] = useState('')
+  const [clip, setClip] = useState<ClipState>({ kind: 'idle' })
+  const [showPromptText, setShowPromptText] = useState(false)
+  const mounted = useRef(true)
+
+  const promptPayload = useMemo(() => `${STOCKS_AGENT_PROMPT}\n\n示例（可直接改）：\n${sampleStocksImport()}`, [])
+
+  const refreshClip = useCallback(async (silent: boolean) => {
+    const next = await readClipState(silent)
+    if (mounted.current) setClip(next)
+  }, [])
+
+  // 面板一打开就静默看一眼剪贴板：只有浏览器**已经授权**过才读，否则不弹权限框，留给按钮；
+  // 页面刚获得焦点时再补看一眼（有些浏览器在页面未聚焦时读到空串）
+  useEffect(() => {
+    mounted.current = true
+    void refreshClip(true)
+    const onFocus = () => void refreshClip(true)
+    window.addEventListener('focus', onFocus, { once: true })
+    return () => {
+      mounted.current = false
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [refreshClip])
 
   const preview = useMemo(() => {
     if (!parsed || !parsed.ok) return null
@@ -44,6 +111,11 @@ export default function ImportPanel({ existing, onApply }: Props) {
     }
   }, [parsed, existing])
 
+  function applyText(value: string) {
+    setText(value)
+    doParse(value)
+  }
+
   function doParse(input?: string) {
     const source = input ?? text
     const result = parseStocksImport(source)
@@ -58,8 +130,7 @@ export default function ImportPanel({ existing, onApply }: Props) {
   async function handleFile(file: File | undefined) {
     if (!file) return
     const raw = await file.text()
-    setText(raw)
-    doParse(raw)
+    applyText(raw)
   }
 
   function apply() {
@@ -70,15 +141,16 @@ export default function ImportPanel({ existing, onApply }: Props) {
     )
     setParsed(null)
     setText('')
+    setClip({ kind: 'idle' })
   }
 
   async function copyPrompt() {
-    const payload = `${STOCKS_AGENT_PROMPT}\n\n示例（可直接改）：\n${sampleStocksImport()}`
     try {
-      await navigator.clipboard.writeText(payload)
+      await navigator.clipboard.writeText(promptPayload)
       setMessage('提示词已复制，附上你的股票清单/截图发给 Agent 即可')
     } catch {
-      setMessage('复制失败：浏览器不允许写剪贴板，请手动选中下面的提示词')
+      setShowPromptText(true)
+      setMessage('复制失败：浏览器不允许写剪贴板，已展开下方提示词，手动全选复制即可')
     }
   }
 
@@ -87,6 +159,13 @@ export default function ImportPanel({ existing, onApply }: Props) {
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={copyPrompt} className="rounded bg-indigo-600 px-3 py-1.5 text-sm hover:bg-indigo-500">
           复制给 Agent 的提示词
+        </button>
+        <button
+          type="button"
+          onClick={() => void refreshClip(false)}
+          className="rounded bg-white/10 px-3 py-1.5 text-sm hover:bg-white/20"
+        >
+          从剪贴板填入
         </button>
         <label className="cursor-pointer rounded bg-white/10 px-3 py-1.5 text-sm hover:bg-white/20">
           选择文件
@@ -99,16 +178,58 @@ export default function ImportPanel({ existing, onApply }: Props) {
         </label>
         <button
           type="button"
-          onClick={() => {
-            const sample = sampleStocksImport()
-            setText(sample)
-            doParse(sample)
-          }}
+          onClick={() => applyText(sampleStocksImport())}
           className="rounded bg-white/10 px-3 py-1.5 text-sm hover:bg-white/20"
         >
           填入示例
         </button>
       </div>
+
+      {clip.kind === 'found' && (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 p-2 text-xs">
+          <p className="text-amber-100">
+            剪贴板里有 <strong>{clip.info.count}</strong> 只股票
+            {clip.info.kind === 'json' ? '（JSON）' : '（代码清单）'}：
+            {clip.info.names.join(' / ')}
+            {clip.info.count > clip.info.names.length ? ' …' : ''}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => applyText(clip.text)}
+              className="rounded bg-amber-500/80 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400"
+            >
+              填入并预览
+            </button>
+            <button
+              type="button"
+              onClick={() => setClip({ kind: 'idle' })}
+              className="rounded bg-white/10 px-2 py-1 text-[11px] hover:bg-white/20"
+            >
+              忽略
+            </button>
+            <span className="text-[11px] text-amber-200/60">不会自动导入，填进来还要再点「导入」</span>
+          </div>
+        </div>
+      )}
+
+      {clip.kind === 'ask' && (
+        <p className="text-[11px] text-white/40">
+          想直接从剪贴板粘？点上面「从剪贴板填入」，浏览器会问你一次是否允许读取；也可以直接在下面 Ctrl+V。
+        </p>
+      )}
+
+      {clip.kind === 'not-stocks' && (
+        <p className="text-[11px] text-white/40">
+          剪贴板里没有股票清单（不是 stocks-import/v1 的 JSON，也不像一行一只的代码），下面手动粘贴也行。
+        </p>
+      )}
+
+      {clip.kind === 'blocked' && (
+        <p className="text-[11px] text-white/40">
+          浏览器不允许读剪贴板（没授权或被策略禁用），直接复制后粘到下面即可。
+        </p>
+      )}
 
       <textarea
         value={text}
@@ -187,6 +308,17 @@ export default function ImportPanel({ existing, onApply }: Props) {
       )}
 
       {message && <p className="text-xs opacity-80">{message}</p>}
+
+      <details className="text-[11px] text-white/40" open={showPromptText} onToggle={(e) => setShowPromptText(e.currentTarget.open)}>
+        <summary className="cursor-pointer">提示词全文（复制失败时手动全选）</summary>
+        <textarea
+          readOnly
+          value={promptPayload}
+          rows={10}
+          onFocus={(e) => e.currentTarget.select()}
+          className="mt-2 w-full rounded-lg border border-white/10 bg-black/30 p-2 font-mono text-[11px] outline-none"
+        />
+      </details>
     </div>
   )
 }

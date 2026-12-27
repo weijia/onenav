@@ -86,6 +86,7 @@ export default function StocksApp() {
   const [sort, setSort] = useState<StockSort>('custom')
   const [groupFilter, setGroupFilter] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
   const [hint, setHint] = useState('')
 
   // —— 新增表单 ——
@@ -536,11 +537,18 @@ export default function StocksApp() {
 
           {/* 右：导入 / 同步 / 说明 */}
           <aside className="space-y-3">
-            <details className="rounded-xl border border-white/15 bg-white/5 p-3">
+            <details
+              className="rounded-xl border border-white/15 bg-white/5 p-3"
+              open={importOpen}
+              onToggle={(e) => setImportOpen(e.currentTarget.open)}
+            >
               <summary className="cursor-pointer text-sm font-medium">导入（JSON / 代码清单 / Agent）</summary>
-              <div className="mt-3">
-                <ImportPanel existing={state.items} onApply={applyImport} />
-              </div>
+              {/* 展开后才挂载：剪贴板只在用户真正打开面板时看一眼，不在页面加载时偷读 */}
+              {importOpen && (
+                <div className="mt-3">
+                  <ImportPanel existing={state.items} onApply={applyImport} />
+                </div>
+              )}
             </details>
 
             <StocksSyncPanel onReady={() => void reload()} />
