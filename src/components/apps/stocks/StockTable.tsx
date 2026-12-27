@@ -32,7 +32,7 @@ export default function StockTable({ items, quotes, onEdit, onRemove }: Props) {
 
   return (
     <div className="overflow-x-auto rounded-xl border border-white/10">
-      <table className="w-full min-w-[480px] border-collapse text-sm">
+      <table className="w-full min-w-[360px] border-collapse text-sm">
         <thead>
           <tr className="bg-white/5 text-left text-xs text-white/50">
             <th className="px-3 py-2 font-normal">名称 / 代码</th>
@@ -44,7 +44,7 @@ export default function StockTable({ items, quotes, onEdit, onRemove }: Props) {
             <th className="hidden px-2 py-2 text-right font-normal md:table-cell">最低</th>
             <th className="hidden px-2 py-2 text-right font-normal lg:table-cell">成交额</th>
             <th className="hidden px-2 py-2 text-right font-normal sm:table-cell">成本 / 持仓</th>
-            <th className="px-2 py-2 text-right font-normal">盈亏</th>
+            <th className="hidden px-2 py-2 text-right font-normal sm:table-cell">盈亏</th>
             <th className="px-2 py-2 font-normal" />
           </tr>
         </thead>
@@ -84,7 +84,7 @@ export default function StockTable({ items, quotes, onEdit, onRemove }: Props) {
                   <span className="text-white/25"> / </span>
                   {item.shares ?? '—'}
                 </td>
-                <td className={`whitespace-nowrap px-2 py-2 text-right font-mono text-xs ${toneClass(pnl)}`}>
+                <td className={`hidden whitespace-nowrap px-2 py-2 text-right font-mono text-xs sm:table-cell ${toneClass(pnl)}`}>
                   {pnl === null ? (
                     <span className="text-white/25">—</span>
                   ) : (
