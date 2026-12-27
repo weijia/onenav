@@ -32,6 +32,7 @@ export default function FridgeApp() {
   const [state, setState] = useState<FridgeState>(() => emptyFridgeState())
   const [loaded, setLoaded] = useState(false)
   const [open, setOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [selected, setSelected] = useState<FridgeItem | null>(null)
   const [hint, setHint] = useState('')
 
@@ -286,11 +287,18 @@ export default function FridgeApp() {
             </div>
           </details>
 
-          <details className="rounded-xl border border-white/15 bg-white/5 p-3">
+          <details
+            className="rounded-xl border border-white/15 bg-white/5 p-3"
+            open={importOpen}
+            onToggle={(e) => setImportOpen(e.currentTarget.open)}
+          >
             <summary className="cursor-pointer text-sm font-medium">导入（JSON / Agent 订单）</summary>
-            <div className="mt-2">
-              <ImportPanel onApply={applyImport} />
-            </div>
+            {/* 展开后才挂载：剪贴板只在用户真正打开面板时看一眼，不在页面加载时偷读 */}
+            {importOpen && (
+              <div className="mt-2">
+                <ImportPanel onApply={applyImport} />
+              </div>
+            )}
           </details>
 
           <FridgeSyncPanel onReady={() => void reload()} />
