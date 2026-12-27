@@ -361,3 +361,65 @@ Jingle Bells（1857）是公有领域，圣诞歌 mp3 几乎都有版权，所�
 - 当前非 off 的两个：`hostmonitor`、`filebrowser`——都要读 `ufs-nodes/` 遥测（设备监控靠 `RS_SYNCED_EVENT` 把「加载中」落成「已连接 / 未连接」）。`apps/note-editor` 是独立 HTML，不走 AppHost。
 - 记账页原先还监听主库的 `onenav:rs-synced`（补迁移历史 `bk:` 文档），已随主库同步一起移除，只保留自己的 `bookkeeping:synced`。
 - `src/components/apps/manifest.test.ts` 锁住现状：每项必须声明合法取值；非 off 集合恰为 `['filebrowser','hostmonitor']`；没有 `full`。
+
+## 16. 关注股票（`stocks`）
+
+> 需求：在 OneNav 里加一个「关注股票」应用，把自选股的行情用表格/图表显示；定一份导入格式，让 Agent 能导入新内容
+> 而**不把原有股票清掉**；同一份数据能同步到数据同步组。
+
+### 16.1 文件构成
+
+| 文件 | 职责 |
+| --- | --- |
+| `apps/stocks/{index.html,entry.tsx}` | 独立页面入口（`AppHost` + `sync: 'off'`） |
+| `src/components/apps/StocksApp.tsx` | 页面：汇总条、新增、表格/图表切换、筛选排序、导入与同步面板 |
+| `src/components/apps/stocks/{StockTable,StockCharts,StockEditor,ImportPanel,StocksSyncPanel}.tsx` | 视图层 |
+| `src/lib/stocks-model.ts` | 代码写法归一化、市场推断、secid 候选、状态类型 |
+| `src/lib/stocks-quotes.ts` | 行情请求/解析/归位、交易时段、格式化 |
+| `src/lib/stocks-analytics.ts` | 涨跌汇总、分币种盈亏、分组统计、排序 |
+| `src/lib/stocks-import.ts` | `stocks-import/v1` 解析与增量合并、Agent 提示词 |
+| `src/lib/stocks-{db,sync}.ts` | PouchDB `onenav-stocks` + 数据组同步（appId=`stocks`，basePath=`/stocks`） |
+| `docs/stock-import-format.md`、`docs/stock-import-sample.json` | 格式说明与样例 |
+
+### 16.2 数据分层：清单进同步组，行情不进
+
+- 自选清单（代码、名称、分组、成本、持仓、备注）→ `onenav-stocks` 单文档 → zen-fs-config 数据组。与 fridge 同一范式，
+  不写主库 `onenav`。
+- 行情快照 → 只落 `localStorage['onenav:stocks:quotes']`。原因很实际：盘中 30 秒刷一次，如果把快照写进同步文档，
+  每次刷新都是一次远端提交，仓库会被刷爆；而行情本来就是「本机看、本机算」的易失数据。
+- 涨跌配色按 A 股习惯**红涨绿跌**（与西方相反），`pctTone` 统一裁定，表格与图表共用。
+
+### 16.3 行情来源
+
+东方财富公开接口 `push2.eastmoney.com/api/qt/ulist.np/get`：
+
+- 实测对任意 Origin 回 `Access-Control-Allow-Origin: *`，静态页可以**直连**，不必像 LLM 那样在 Caddy 上加速度路由；
+- 一次多只（`secids=1.600519,116.00700`），按 40 只一批切分；返回的 `f13`（市场号）+ `f12`（代码）拼起来正好是 secid；
+- 美股不写死 105：请求时把 105/106/107 三个市场号一起带上，接口只回有效的那个，省一次试错；
+- 指数容易和个股撞号（`000300`），请求里加对方市场号兜底，命中后把 secid 自动纠正并写回清单，下次不再猜；
+- 停牌/无数据字段是 `"-"`，解析时转成 null，页面显示「—」。
+
+### 16.4 导入格式与「不清空」语义
+
+格式 `stocks-import/v1`（详见 `docs/stock-import-format.md`）：
+
+```json
+{ "version": "stocks-import/v1", "stocks": [{ "code": "600519", "name": "贵州茅台", "group": "核心", "cost": 1500, "shares": 100 }] }
+```
+
+- 合并键是 secid；`merge`（默认）只补空字段、`update` 用导入值覆盖，**两者都不删除**；
+- 只有 `remove: ["000001"]` 才会删，而且预览面板会单独标红提示；
+- 另支持一行一只的纯文本清单（`600519 贵州茅台 cost=1500 shares=100 group=核心`），给人手贴；
+- 页面「复制给 Agent 的提示词」与文档共用一份口径（`STOCKS_AGENT_PROMPT`），明确要求 Agent 不要输出 `remove`、不要估算成本。
+
+### 16.5 图表为什么不用图表库
+
+只有三种视图：零轴横向条（个股涨跌）、环形（涨/平/跌分布）、分组均值条。都是 SVG/CSS 几十行就能画准的东西，
+引入 recharts 会把这页的独立 chunk 从十几 KB 顶到几百 KB，与「应用页只有自己的代码」的 MPA 原则冲突。
+
+### 16.6 验证
+
+- `vitest run src/lib/stocks-*`：41 例（代码写法、行情解析/归位、导入合并、统计排序）全绿；
+- `tsc -b`、`eslint`、`npm run build`：通过；`dist/apps/stocks/index.html` 与 `dist/assets/app-stocks-*.js` 独立产出。
+- 运行期：首页出现「关注股票」卡片 → 进页面加 `sh000001` / `1.000300` / `00700` / `AAPL`，表格与图表都有数据 →
+  贴文本清单导入，原有自选不被清掉 → 配置数据同步组后换设备可拉回同一份清单。

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CalendarDays, Castle, ClipboardList, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, TreePine, UtensilsCrossed, Wallet } from 'lucide-react'
+import { CalendarDays, Castle, ClipboardList, Compass, Fish, Flag, FolderTree, MessagesSquare, NotebookPen, Refrigerator, Server, TreePine, TrendingUp, UtensilsCrossed, Wallet } from 'lucide-react'
 
 /**
  * 应用页的 RemoteStorage 同步模式（AppHost 据此决定是否建立连接、是否跑主库同步、是否显示同步胶囊）：
@@ -171,6 +171,16 @@ export const APP_MANIFEST: AppMeta[] = [
     accent: 'from-green-500 to-emerald-700',
     description: '3D 圣诞树 · 飘雪彩灯 · 生成专属祝福链接',
     entry: 'apps/christmas-tree/index.html',
+    sync: 'off',
+  },
+  {
+    id: 'stocks',
+    name: '关注股票',
+    icon: TrendingUp,
+    accent: 'from-rose-500 to-red-700',
+    description: '自选行情表 / 涨跌图 · JSON 增量导入 · 数据组同步',
+    entry: 'apps/stocks/index.html',
+    // 自选清单走 appId=stocks 的数据组；行情直连公开接口，不碰主库
     sync: 'off',
   },
 ]

@@ -1,0 +1,9 @@
+{
+  "version": "stocks-import/v1",
+  "stocks": [
+    { "code": "600519", "name": "贵州茅台", "group": "核心", "cost": 1500, "shares": 100, "note": "长期持有" },
+    { "code": "300750", "name": "宁德时代", "group": "成长" },
+    { "code": "00700", "name": "腾讯控股", "group": "港股" },
+    { "code": "AAPL", "name": "苹果" }
+  ]
+}
