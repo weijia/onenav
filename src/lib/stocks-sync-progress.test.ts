@@ -132,4 +132,30 @@ describe('buildSyncOverview', () => {
   it('没有后端时汇总行说清"没有可同步的后端"', () => {
     expect(buildSyncOverview({ backends: [] }).headline).toBe('没有可同步的后端')
   })
+
+  // zen-fs-config ≥ 0.14：addBackend 立刻返回，首轮同步在后台跑 —— 这段窗口
+  // 必须显示成「在同步」，而不是「空闲」。
+  it('首轮同步 pending（pair 还没切到 syncing）：算在同步中，不报数字', () => {
+    const o = buildSyncOverview({
+      backends: [be('b1')],
+      states: new Map([['b1', state({ firstSync: { state: 'pending', startedAt: Date.now() } } as never)]]),
+      statuses: new Map([['p1', pair({ state: SyncPairState.Watching })]]),
+    })
+    expect(o.rows[0].state).toBe('syncing')
+    expect(o.syncingCount).toBe(1)
+    expect(o.rows[0].progressText).toBe('')
+    expect(o.headline).not.toMatch(/\d+\/\d+/)
+  })
+
+  it('首轮同步失败：行内注明原因，但不冒充「未建立同步对」', () => {
+    const o = buildSyncOverview({
+      backends: [be('b1')],
+      states: new Map([['b1', state({
+        firstSync: { state: 'error', startedAt: Date.now(), message: '远端拒绝读取' },
+      } as never)]]),
+      statuses: new Map([['p1', pair({ state: SyncPairState.Watching })]]),
+    })
+    expect(o.rows[0].state).not.toBe('unpaired')
+    expect(o.rows[0].note).toBe('首轮同步失败：远端拒绝读取')
+  })
 })

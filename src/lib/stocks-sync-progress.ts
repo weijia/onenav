@@ -58,6 +58,9 @@ function nameOf(b: SyncBackendLike): string {
 function stateOf(desc: SyncBackendLike | undefined, pair: SyncPairStatus | undefined, st: BackendSyncState | undefined): SyncRowState {
   if (st?.error) return 'error'
   if (desc?.paused || pair?.paused) return 'paused'
+  // zen-fs-config ≥ 0.14：首轮同步（元数据落地）在 addBackend 返回之后还在跑，
+  // 这段窗口里 pair 可能还没切到 syncing，状态位却已经是 pending。
+  if (st?.firstSync?.state === 'pending') return 'syncing'
   if (!pair) return 'unpaired'
   if (pair.state === 'syncing') return 'syncing'
   if (pair.state === 'paused') return 'paused'
@@ -107,7 +110,9 @@ export function buildSyncOverview(input: {
             ? '未建立同步对'
             : state === 'error'
               ? st?.error?.message ?? pair?.lastError?.message ?? '同步出错'
-              : undefined
+              : st?.firstSync?.state === 'error'
+                ? `首轮同步失败：${st.firstSync.message ?? '未知原因'}`
+                : undefined
     return {
       backendId: b.id,
       name: nameOf(b),
