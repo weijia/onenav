@@ -209,7 +209,7 @@ export default function StocksSyncPanel({ onReady }: Props) {
       if (created) {
         setUiNonce((n) => n + 1)
         setMessage(
-          '已创建本机默认数据组 default（仅本地 IndexedDB，不参与远端同步）· 自选已保存到该组；' +
+          '已创建本机默认数据组 default（仅本地 IndexedDB，还没接远端后端，暂不跨设备同步）· 自选已保存到该组；' +
             '在下方给它添加 RemoteStorage/Gitee 后端即可跨设备同步',
         )
       }

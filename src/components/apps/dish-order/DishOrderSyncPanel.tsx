@@ -54,7 +54,7 @@ export default function DishOrderSyncPanel({ onReady }: Props) {
       if (created) setUiNonce((n) => n + 1)
       setMessage(
         created
-          ? '已创建本机默认数据组 default（仅本地 IndexedDB，不参与远端同步）· 点菜记录已保存到该组；添加远端后端即可跨设备同步'
+          ? '已创建本机默认数据组 default（仅本地 IndexedDB，还没接远端后端，暂不跨设备同步）· 点菜记录已保存到该组；添加远端后端即可跨设备同步'
           : '数据同步组已连接',
       )
       onReady?.()
