@@ -116,6 +116,12 @@ export default function ImportPanel({ existing, onApply }: Props) {
     doParse(value)
   }
 
+  /** 「填入并预览」：内容已经进入 textarea，剪贴板提示没必要继续挂着 */
+  function fillFromClipboard(value: string) {
+    applyText(value)
+    setClip({ kind: 'idle' })
+  }
+
   function doParse(input?: string) {
     const source = input ?? text
     const result = parseStocksImport(source)
@@ -196,7 +202,7 @@ export default function ImportPanel({ existing, onApply }: Props) {
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => applyText(clip.text)}
+              onClick={() => fillFromClipboard(clip.text)}
               className="rounded bg-amber-500/80 px-2 py-1 text-[11px] font-medium text-black hover:bg-amber-400"
             >
               填入并预览
@@ -235,7 +241,9 @@ export default function ImportPanel({ existing, onApply }: Props) {
         value={text}
         onChange={(e) => {
           setText(e.target.value)
+          // 手改内容后旧的「校验通过 N 只」已经过期，别再挂着误导
           setParsed(null)
+          setMessage('')
         }}
         placeholder={
           '两种写法都行：\n1) JSON：{"version":"stocks-import/v1","stocks":[{"code":"600519","name":"贵州茅台"}]}\n2) 一行一只：600519 贵州茅台 cost=1500 shares=100 group=核心'
