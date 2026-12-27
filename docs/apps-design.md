@@ -423,3 +423,14 @@ Jingle Bells（1857）是公有领域，圣诞歌 mp3 几乎都有版权，所�
 - `tsc -b`、`eslint`、`npm run build`：通过；`dist/apps/stocks/index.html` 与 `dist/assets/app-stocks-*.js` 独立产出。
 - 运行期：首页出现「关注股票」卡片 → 进页面加 `sh000001` / `1.000300` / `00700` / `AAPL`，表格与图表都有数据 →
   贴文本清单导入，原有自选不被清掉 → 配置数据同步组后换设备可拉回同一份清单。
+
+### 16.7 行情源与备用源（2026-12-27 补）
+
+- 主源：东方财富 `push2.eastmoney.com/api/qt/ulist.np/get`，`Access-Control-Allow-Origin: *`，可直连、字段最全。
+- 备用源：腾讯 `qt.gtimg.cn/q=sh600519,hk00700,usAAPL`，同样带 CORS（`*`），响应为 GBK，需 `TextDecoder('gbk')` 解码。
+- 为什么加备用源：东财 `push2` 在部分网络（例如家用宽带 + 浏览器默认 IPv6/网关拦截）会被中途重置，
+  浏览器里表现为 `Failed to fetch` / `net::ERR_EMPTY_RESPONSE`，此时整页行情都是空的；`qt.gtimg.cn` 在这些网络通常可达。
+- 触发方式：`fetchQuotesWithFallback()` 先按东财抓，凡没拿到的 secid 再交给腾讯补一遍；仍是空才提示失败。
+  用备用源时页面汇总条右侧显示琥珀色「备用源」标记，避免把备用数据当成东财实时数据。
+- 字段映射（腾讯）：1 名称、2 代码、3 现价、4 昨收、5 今开、6 成交量；时间字段用正则定位（各市场前面买卖档数量不同），
+  其后依次为涨跌额、涨跌幅%、最高、最低；成交额优先取「现价/成交量/成交额」复合字段，港股/美股取时间字段后第 7 位。

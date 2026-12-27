@@ -23,7 +23,7 @@ import {
   type StockEntry,
   type StocksState,
 } from '@/lib/stocks-model'
-import { fetchQuotes, fmtPct, formatQuoteTime, isCnTradingTime, matchQuotes, type Quote } from '@/lib/stocks-quotes'
+import { fetchQuotesWithFallback, fmtPct, formatQuoteTime, isCnTradingTime, matchQuotes, type Quote } from '@/lib/stocks-quotes'
 import {
   groupNames,
   groupStats,
@@ -80,6 +80,7 @@ export default function StocksApp() {
   const [quoteAt, setQuoteAt] = useState<number | null>(cached.current?.at ?? null)
   const [quoteErr, setQuoteErr] = useState('')
   const [fetching, setFetching] = useState(false)
+  const [quoteSource, setQuoteSource] = useState<'eastmoney' | 'tencent' | null>(null)
   const [auto, setAuto] = useState(true)
   const [view, setView] = useState<'table' | 'chart'>('table')
   const [sort, setSort] = useState<StockSort>('custom')
@@ -130,10 +131,11 @@ export default function StocksApp() {
       }
       setFetching(true)
       setQuoteErr('')
-      const { quotes: list, error } = await fetchQuotes(items.flatMap((item) => secidCandidates(item)))
+      const { quotes: list, error, source } = await fetchQuotesWithFallback(items.flatMap((item) => secidCandidates(item)))
       const { bySecid, corrections, missing } = matchQuotes(items, list)
 
       setQuotes(bySecid)
+      setQuoteSource(source)
       const at = Date.now()
       setQuoteAt(at)
       saveQuoteCache({ at, quotes: bySecid })
@@ -319,6 +321,11 @@ export default function StocksApp() {
                 {quoteAt ? ` · 更新 ${new Date(quoteAt).toLocaleTimeString('zh-CN', { hour12: false })}` : ''}
                 {trading ? ' · 盘中' : ' · 休市'}
               </span>
+              {quoteSource === 'tencent' && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-200" title="东财行情接口在当前网络不可达，已自动改用腾讯行情作为备用源">
+                  备用源
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => void refresh()}

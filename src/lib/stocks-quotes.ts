@@ -12,6 +12,7 @@
  */
 import type { StockEntry } from './stocks-model'
 import { marketOfSecid, secidCandidates } from './stocks-model'
+import { fetchTencentQuotes } from './stocks-tencent'
 
 export interface Quote {
   /** `${f13}.${f12}`，与请求 secid 一一对应 */
@@ -122,12 +123,14 @@ export interface FetchQuotesResult {
   failed: string[]
   /** 整体失败原因（部分成功时为 null） */
   error: string | null
+  /** 实际用到的行情源；一条都没拿到时为 null */
+  source: 'eastmoney' | 'tencent' | null
 }
 
 /** 批量抓行情：按 40 个一批请求，去重；单批失败不阻塞其他批 */
 export async function fetchQuotes(secids: string[], opts: FetchQuotesOptions = {}): Promise<FetchQuotesResult> {
   const unique = Array.from(new Set(secids.filter(Boolean)))
-  if (unique.length === 0) return { quotes: [], failed: [], error: null }
+  if (unique.length === 0) return { quotes: [], failed: [], error: null, source: null }
 
   const endpoint = opts.endpoint || QUOTE_ENDPOINT
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -170,7 +173,38 @@ export async function fetchQuotes(secids: string[], opts: FetchQuotesOptions = {
     }
   }
 
-  return { quotes: dedupeQuotes(quotes), failed, error }
+  return { quotes: dedupeQuotes(quotes), failed, error, source: quotes.length > 0 ? 'eastmoney' : null }
+}
+
+/**
+ * 带兜底的抓取：东财拿不到的，用腾讯补一遍。
+ *
+ * 东财 `push2.eastmoney.com` 在部分网络会被中途重置（`Failed to fetch`），
+ * 这时整页行情都会空着；腾讯 `qt.gtimg.cn` 通常可达且带 CORS，作为备用源补上。
+ */
+export async function fetchQuotesWithFallback(
+  secids: string[],
+  opts: FetchQuotesOptions = {},
+): Promise<FetchQuotesResult> {
+  const primary = await fetchQuotes(secids, opts)
+  if (primary.failed.length === 0) return primary
+  const fallback = await fetchTencentQuotes(primary.failed, {
+    timeoutMs: opts.timeoutMs,
+    fetchImpl: opts.fetchImpl,
+  })
+  if (fallback.quotes.length === 0) {
+    return { ...primary, error: primary.error ?? fallback.error }
+  }
+  const quotes = dedupeQuotes([...primary.quotes, ...fallback.quotes])
+  const filled = new Set(fallback.quotes.map((q) => q.id))
+  const stillFailed = primary.failed.filter((secid) => !filled.has(secid))
+  // 备用源补上了就不再报错：真正缺几只由调用方按「条目」统计后提示
+  return {
+    quotes,
+    failed: stillFailed,
+    error: quotes.length > 0 ? null : fallback.error,
+    source: primary.quotes.length > 0 ? 'eastmoney' : 'tencent',
+  }
 }
 
 function dedupeQuotes(quotes: Quote[]): Quote[] {
