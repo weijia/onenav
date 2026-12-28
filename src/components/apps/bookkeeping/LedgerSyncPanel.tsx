@@ -1,15 +1,17 @@
 /**
- * 记账「数据同步组」面板。
+ * 「生活账本」统一面板：同步组配置 + （可选）旧数据导入。
  *
- * 用 zen-fs-config-ui 的 SyncGroupConfigurator 配置 appId=bookkeeping 的数据同步后端；
- * 连上数据组后把 live 引用交给 bookkeeping-sync，驱动独立库的同步链路。
- * 记账数据只经数据组跨设备同步，不再随主库（书签/配置）同步。
+ * 记账、电子冰箱、点菜助手、生活记录共用同一个账本库（`onenav-bookkeeping`），
+ * 也就共用同一条数据同步组（appId=bookkeeping）。以前每个页面各挂一个同步面板、
+ * 点菜页还额外挂一个旧数据导入面板；现在收敛成这一个组件，各页面只挂它，
+ * 通过 `legacyImport` 决定是否显示「旧点菜数据导入」折叠区。
  *
- * 一个 appId 下可能有多份数据组（历史 default 空组等），这里列出候选让用户显式选定，
- * 并显示实际挂载的组 id，避免同步写进空组。
+ * 同步组部分沿用 zen-fs-config-ui 的 SyncGroupConfigurator：一个 appId 下可能有
+ * 多份数据组（历史 default 空组等），所以先列候选让用户显式选定，再显示实际挂载的
+ * 组 id，避免同步写进空组。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { SyncGroupConfigurator } from 'zen-fs-config-ui/react'
+import { DataGroupChoiceList, SyncGroupConfigurator } from 'zen-fs-config-ui/react'
 import {
   collectDataGroupCandidates,
   ensureDataGroup,
@@ -21,9 +23,10 @@ import {
   attachBookkeepingDataGroup,
   detachBookkeepingDataGroup,
   getBookkeepingSyncError,
+  onBookkeepingSyncStatus,
   syncBookkeepingNow,
 } from '@/lib/bookkeeping-sync'
-import { DataGroupChoiceList } from 'zen-fs-config-ui/react'
+import DishOrderImportSection from '../dish-order/DishOrderImportSection'
 
 const APP_ID = 'bookkeeping'
 const DATA_PATH = '/bookkeeping'
@@ -31,9 +34,13 @@ const DATA_PATH = '/bookkeeping'
 interface Props {
   /** 数据组连上并完成首轮同步后回调（页面据此重读独立库） */
   onReady?: () => void
+  /** 折叠标题 */
+  title?: string
+  /** 是否显示「旧点菜数据导入」折叠区（只有点菜页与生活记录页需要） */
+  legacyImport?: boolean
 }
 
-export default function BookkeepingSyncPanel({ onReady }: Props) {
+export default function LedgerSyncPanel({ onReady, title, legacyImport = false }: Props) {
   const [ready, setReady] = useState(false)
   const [message, setMessage] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -47,6 +54,24 @@ export default function BookkeepingSyncPanel({ onReady }: Props) {
     registerFsConfigBackends()
     return () => detachBookkeepingDataGroup()
   }, [])
+
+  // 首轮同步在后台跑（不阻塞挂载），进度与结果通过句柄状态回填到提示行
+  useEffect(
+    () =>
+      onBookkeepingSyncStatus((s) => {
+        if (!s.groupId) return
+        const id = s.groupId.slice(0, 8)
+        if (s.phase === 'error') {
+          setMessage(`组 ${id}… 同步失败：${s.lastError ?? '未知错误'}`)
+        } else if (s.syncing) {
+          setMessage(`组 ${id}… 正在同步`)
+        } else if (s.phase === 'ready' && s.lastSyncAt) {
+          const at = new Date(s.lastSyncAt).toLocaleTimeString()
+          setMessage(`组 ${id}… 已同步（${at}，${s.lastResult?.filesUpdated ?? 0} 更新 / ${s.lastResult?.filesCreated ?? 0} 新增）`)
+        }
+      }),
+    [],
+  )
 
   const attach = useCallback(
     async (group: any) => {
@@ -62,7 +87,7 @@ export default function BookkeepingSyncPanel({ onReady }: Props) {
         setActiveId(id)
         setReady(true)
         const err = getBookkeepingSyncError()
-        setMessage(err ? `已挂载 ${id.slice(0, 8)}…，同步失败：${err}` : `已挂载 ${id.slice(0, 8)}… · 已同步`)
+        setMessage(err ? `已挂载 ${id.slice(0, 8)}…，同步失败：${err}` : `已挂载 ${id.slice(0, 8)}…，正在同步`)
         onReady?.()
       } catch (e) {
         setReady(false)
@@ -99,7 +124,7 @@ export default function BookkeepingSyncPanel({ onReady }: Props) {
       if (created) {
         setUiNonce((n) => n + 1)
         setMessage(
-          '已创建本机默认数据组 default（仅本地 IndexedDB，还没接远端后端，暂不跨设备同步）· 记账数据已保存到该组；' +
+          '已创建本机默认数据组 default（仅本地 IndexedDB，还没接远端后端，暂不跨设备同步）· 数据已保存到该组；' +
             '在下方给它添加 RemoteStorage/Gitee 后端即可跨设备同步',
         )
       }
@@ -146,18 +171,21 @@ export default function BookkeepingSyncPanel({ onReady }: Props) {
 
   const manualSync = useCallback(async () => {
     const ok = await syncBookkeepingNow()
-    setMessage(ok ? '同步完成' : `同步失败：${getBookkeepingSyncError() ?? '数据组未连接'}`)
+    const err = getBookkeepingSyncError()
+    setMessage(ok ? '同步完成' : err ? `同步失败：${err}` : '正在同步，稍后自动重试')
     if (ok) onReady?.()
   }, [onReady])
 
   return (
     <details className="rounded-lg bg-white/5 border border-white/10 p-3 text-sm">
       <summary className="cursor-pointer font-medium">
-        数据同步组（appId: bookkeeping）{ready ? `· 已连接 ${activeId ? activeId.slice(0, 8) : ''}` : '· 未连接'}
+        {title ?? '数据同步组（生活账本）'}·{' '}
+        {ready ? `已连接 ${activeId ? activeId.slice(0, 8) : ''}` : '未连接'}
       </summary>
       <div className="mt-3 space-y-2">
         <p className="text-xs text-white/50">
-          记账数据存独立库（onenav-bookkeeping），经此数据同步组备份到远端；不再写入主库（书签/配置的同步链路）。
+          记账、电子冰箱、点菜助手、生活记录共用同一个账本库（onenav-bookkeeping），经此数据同步组备份到远端；
+          不再写入主库（书签/配置的同步链路）。
         </p>
         <DataGroupChoiceList
           appId={APP_ID}
@@ -191,6 +219,17 @@ export default function BookkeepingSyncPanel({ onReady }: Props) {
           {activeId && <span className="font-mono text-xs text-white/40">组 {activeId}</span>}
         </div>
         {message && <p className="text-xs opacity-80">{message}</p>}
+
+        {legacyImport && (
+          <details className="mt-2 rounded bg-white/5 p-2">
+            <summary className="cursor-pointer text-xs font-medium text-white/70">
+              旧数据导入（点菜助手 · 源 /orders）
+            </summary>
+            <div className="mt-2">
+              <DishOrderImportSection onReady={onReady} />
+            </div>
+          </details>
+        )}
       </div>
     </details>
   )

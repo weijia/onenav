@@ -8,7 +8,7 @@
  *  - 聚合条目只保留展示所需字段，原始记录挂在 `raw` 上，详情仍跳转回原应用页面。
  */
 import type { BookkeepingRecord, OrderRecord, PriceRecord, TxRecord } from '@/lib/bookkeeping-store'
-import { priceTotalOf } from '@/lib/bookkeeping-store'
+import { priceTotalOf, platformLabelOf } from '@/lib/bookkeeping-store'
 import type { FridgeItem } from '@/lib/fridge-model'
 import type { DishOrder } from '@/components/apps/dish-order/format'
 import { orderTotal } from '@/components/apps/dish-order/format'
@@ -73,7 +73,7 @@ function orderTitle(r: OrderRecord): string {
 }
 
 function orderSubtitle(r: OrderRecord): string {
-  const parts: string[] = [r.platform === 'jd' ? '京东' : '淘宝']
+  const parts: string[] = [r.platform ? platformLabelOf(r.platform) : '采购单']
   if (r.shop) parts.push(r.shop)
   if (r.status) parts.push(r.status)
   if (r.note) parts.push(r.note)

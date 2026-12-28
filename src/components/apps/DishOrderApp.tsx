@@ -2,10 +2,10 @@
  * 点菜助手主界面。
  *
  * 功能：
- *  - 数据同步组连接引导（DishOrderSyncPanel）；
+ *  - 数据同步组（与记账、冰箱共用的生活账本库）；
  *  - 导入：粘贴 JSON / 上传 .json → 解析校验 → 预览表格 → 确认写入（跳过/覆盖重复）；
  *  - 记录：月份筛选 + 搜索 + 卡片列表 + 展开菜品明细（数量×单价小计）+ 删除确认；
- *  - 单菜标记/笔记：明细表每行行内编辑（自由标签 chip + 快捷建议 + 笔记），保存覆盖写回原文件；
+ *  - 单菜标记/笔记：明细表每行行内编辑（自由标签 chip + 快捷建议 + 笔记），保存覆盖写回账本库；
  *  - 手动新增一条记录（价格可留空）；
  *  - AI 提示词面板：一键复制给多模态 Agent，从照片生成可直接导入的 JSON。
  */
@@ -34,8 +34,7 @@ import {
   parseImportText,
 } from './dish-order/format'
 import type { DishOrder, NormalizeResult } from './dish-order/format'
-import DishOrderSyncPanel from './dish-order/DishOrderSyncPanel'
-import { readOrdersSnapshot, writeOrdersSnapshot } from './dish-order/cache'
+import LedgerSyncPanel from './bookkeeping/LedgerSyncPanel'
 import {
   deleteOrder,
   isDishGroupReady,
@@ -52,14 +51,6 @@ import {
 function localToday(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-/** 缓存时间文案：当天只显示 HH:MM，跨天显示 MM-DD HH:MM */
-function formatCacheAt(at: number): string {
-  const d = new Date(at)
-  const sameDay = d.toDateString() === new Date().toDateString()
-  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  return sameDay ? hhmm : `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hhmm}`
 }
 
 function money(n: number | null): string {
@@ -766,52 +757,22 @@ export default function DishOrderApp() {
   const [query, setQuery] = useState('')
   const [refreshTick, setRefreshTick] = useState(0)
   const [error, setError] = useState('')
-  // 本机快照时间戳：非 null 表示当前画的是缓存（数据同步组还没连上/还没 flush 完）。
-  const [cacheAt, setCacheAt] = useState<number | null>(null)
 
+  // 记录存在本地账本库（PouchDB），打开即可读，不用等数据同步组连接
   const load = useCallback(async () => {
     setError('')
-    const ready = isDishGroupReady()
-    let showedCache = false
-
-    // 1) 先画本机快照，别空等数据同步组连接（冷启动连组 + 首轮 flush 实测常要十几秒）。
+    setState('loading')
     try {
-      const snap = await readOrdersSnapshot(month)
-      if (snap && snap.orders.length > 0) {
-        setOrders(snap.orders)
-        setMonths(snap.months)
-        setCacheAt(snap.at)
-        setState('data')
-        showedCache = true
-      }
-    } catch {
-      /* 缓存不可用就当没有 */
-    }
-
-    // 2) 数据同步组未连接：有缓存就只读展示，没有才提示去配置
-    if (!ready) {
-      if (!showedCache) {
-        setState('not-connected')
-        setOrders([])
-        setMonths([])
-        setCacheAt(null)
-      }
-      return
-    }
-
-    if (!showedCache) setState('loading')
-    try {
-      const [list, ms] = await Promise.all([readOrders(month === 'all' ? undefined : month), listMonths()])
+      const [list, ms] = await Promise.all([
+        readOrders(month === 'all' ? undefined : month),
+        listMonths(),
+      ])
       setOrders(list)
       setMonths(ms)
-      setCacheAt(null)
       setState('data')
-      // 读到实时数据才刷新快照；写失败不影响浏览
-      void writeOrdersSnapshot(month, list, ms)
     } catch (e) {
       setError(errText(e))
-      // 有缓存时继续显示缓存内容，只在顶部提示，不整页清空
-      if (!showedCache) setState('not-connected')
+      setState('not-connected')
     }
   }, [month])
 
@@ -863,14 +824,16 @@ export default function DishOrderApp() {
     })
   }, [orders, query])
 
-  // 数据同步组是否就绪：未连接时只读展示缓存，写操作面板禁用
+  // 记录存在本地账本库：离线也能写，未配同步后端时只是暂时不跨设备
   const groupReady = isDishGroupReady()
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 py-6 space-y-4 text-white">
       <div>
         <h1 className="text-xl font-medium">点菜助手</h1>
-        <p className="text-sm text-white/50 mt-1">导入点菜记录与价格，按月分片存到数据同步组；支持从照片经 AI Agent 生成后直接导入。</p>
+        <p className="text-sm text-white/50 mt-1">
+          点菜记录存在生活账本库（与记账、冰箱同一个库），跨设备同步在底部「数据同步组」里配置；支持从照片经 AI Agent 生成后直接导入。
+        </p>
       </div>
 
       {error && (
@@ -879,24 +842,11 @@ export default function DishOrderApp() {
         </p>
       )}
 
-      {/* 已显示缓存但数据组未连接：只读提示，不挡内容 */}
-      {!groupReady && state === 'data' && (
-        <p className="flex items-start gap-2 rounded-lg bg-amber-400/10 border border-amber-400/25 px-4 py-2 text-sm text-amber-100">
-          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-          数据同步组未连接，当前显示本机缓存（只读）；连接并同步后自动换成最新记录。
-        </p>
-      )}
-
       {/* 点菜记录置顶 */}
       <section className="space-y-2">
         <div className="flex items-center gap-3 flex-wrap pt-2">
           <h2 className="font-medium">点菜记录</h2>
           <span className="text-xs text-white/40">{visible.length} 条</span>
-          {cacheAt != null && (
-            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/45">
-              缓存 · {formatCacheAt(cacheAt)}
-            </span>
-          )}
           <div className="flex-1" />
           <select
             value={month}
@@ -924,8 +874,8 @@ export default function DishOrderApp() {
 
         {state === 'not-connected' ? (
           <div className="rounded-lg bg-white/5 p-8 text-center text-white/60">
-            <p className="mb-2">尚未连接数据同步组</p>
-            <p className="text-sm text-white/40">请在页面底部「数据同步组」面板中配置 dish-order 组的后端并连接，之后即可导入与查看记录。</p>
+            <p className="mb-2">读取账本库失败</p>
+            <p className="text-sm text-white/40">点菜记录存在本地账本库（onenav-bookkeeping），这里读不出来；刷新页面重试，仍失败请检查浏览器存储是否被禁用。</p>
           </div>
         ) : state === 'loading' ? (
           <p className="text-sm text-white/50 py-8 text-center">加载中…</p>
@@ -950,8 +900,8 @@ export default function DishOrderApp() {
       )}
       <PromptPanel />
 
-      {/* 同步设置置底 */}
-      <DishOrderSyncPanel onReady={onSyncReady} />
+      {/* 同步设置置底：一个面板同时管账本数据组与旧数据导入 */}
+      <LedgerSyncPanel title="数据同步组（生活账本）" legacyImport onReady={onSyncReady} />
     </div>
   )
 }

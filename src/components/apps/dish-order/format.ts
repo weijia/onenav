@@ -37,12 +37,12 @@ export interface DishOrder {
   /** 小票/账单总额；识别不到为 null */
   total: number | null
   note?: string
-  /** 来源：photo-agent（照片 Agent）/ manual（手填）/ import（粘贴或文件导入） */
+  /** 来源：photo-agent（照片 Agent）/ manual（手填）/ import（粘贴或文件导入）/ life（生活记录快速记一顿） */
   source?: DishOrderSource
   createdAt: number
 }
 
-export type DishOrderSource = 'photo-agent' | 'manual' | 'import'
+export type DishOrderSource = 'photo-agent' | 'manual' | 'import' | 'life'
 
 /** 导入时允许缺省的宽松菜品形态 */
 export interface RawDishItem {
@@ -150,7 +150,7 @@ function stableHash(s: string): string {
   return (h >>> 0).toString(16).padStart(8, '0')
 }
 
-const SOURCES: DishOrderSource[] = ['photo-agent', 'manual', 'import']
+const SOURCES: DishOrderSource[] = ['photo-agent', 'manual', 'import', 'life']
 
 function asSource(v: unknown): DishOrderSource {
   return typeof v === 'string' && SOURCES.includes(v as DishOrderSource)

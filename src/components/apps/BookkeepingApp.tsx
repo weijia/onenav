@@ -32,11 +32,12 @@ import {
   removeRecords,
   updateRecord,
   priceTotalOf,
+  platformLabelOf,
 } from '@/lib/bookkeeping-store'
 import { mergePrices } from '@/lib/bookkeeping-price'
 // 记账数据走独立库 + zen-fs-config 数据同步组（不再随主库/配置同步）
 import { BOOKKEEPING_SYNCED_EVENT, isBookkeepingGroupReady } from '@/lib/bookkeeping-sync'
-import BookkeepingSyncPanel from './bookkeeping/BookkeepingSyncPanel'
+import LedgerSyncPanel from './bookkeeping/LedgerSyncPanel'
 
 // 单据类型（TxRecord / PriceRecord / OrderRecord / BookkeepingRecord）与存储函数
 // 统一 type 模型 + 每条记录一个独立 PouchDB 文档，见 src/lib/bookkeeping-store.ts 与 docs/bookkeeping-data-model.md
@@ -575,7 +576,7 @@ function recordHaystack(r: BookkeepingRecord): string {
     r.note,
     r.category,
     r.product ?? '',
-    r.platform ? (r.platform === 'jd' ? '京东' : '淘宝') : '',
+    r.platform ? platformLabelOf(r.platform) : '',
     r.account ?? '',
     r.orderId ?? '',
     r.status ?? '',
@@ -640,10 +641,14 @@ function RecordRow({ r, onDelete, onEdit }: { r: BookkeepingRecord; onDelete: (i
           {isOrder && r.platform ? (
             <span
               className={`inline-block px-1.5 py-0.5 rounded text-[10px] align-middle ${
-                r.platform === 'jd' ? 'bg-red-500/20 text-red-200' : 'bg-orange-500/20 text-orange-200'
+                r.platform === 'jd'
+                  ? 'bg-red-500/20 text-red-200'
+                  : r.platform === 'taobao'
+                    ? 'bg-orange-500/20 text-orange-200'
+                    : 'bg-white/10 text-white/70'
               }`}
             >
-              {r.platform === 'jd' ? '京东' : '淘宝'}
+              {platformLabelOf(r.platform)}
             </span>
           ) : null}
           {isOrder ? (
@@ -2042,7 +2047,7 @@ export default function BookkeepingApp() {
       {/* 同步进度胶囊由 AppHost 统一渲染 */}
 
       {/* 记账数据同步组（appId: bookkeeping）——数据只经此组跨设备同步 */}
-      <BookkeepingSyncPanel onReady={reloadRecords} />
+      <LedgerSyncPanel onReady={reloadRecords} />
 
     </div>
   )

@@ -1,12 +1,14 @@
 /**
  * 电子冰箱主页面：3D 冰箱场景 + 侧栏（新增/待放入/到期提醒/导入/数据同步组）。
  *
- * 数据链路：PouchDB `onenav-fridge`（单文档 fridge:state）→ fridge-sync（数据组 appId=fridge）。
+ * 数据链路：统一账本库 `onenav-bookkeeping` 的单文档 `bk:fridge-state`
+ * → zen-fs-pouch-sync（与记账、点菜共用同一个数据同步组）。
  * 页面只依赖 @/lib/fridge-* 的纯函数与存储层，不直接碰 zen-fs。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { loadFridgeState, saveFridgeState } from '@/lib/fridge-db'
-import { FRIDGE_SYNCED_EVENT, scheduleFridgeSync } from '@/lib/fridge-sync'
+// 冰箱数据现在在统一账本库里，同步由记账链路统一驱动
+import { BOOKKEEPING_SYNCED_EVENT, scheduleBookkeepingSync } from '@/lib/bookkeeping-sync'
 import {
   CATEGORY_LABELS,
   FRIDGE_ZONES,
@@ -24,7 +26,8 @@ import { mergeImport, type MergeMode, type FridgeImportSuccess } from '@/lib/fri
 import FridgeScene from './fridge/FridgeScene'
 import FoodItem from './fridge/FoodItem'
 import ImportPanel from './fridge/ImportPanel'
-import FridgeSyncPanel from './fridge/FridgeSyncPanel'
+import PriceComparePanel from './fridge/PriceComparePanel'
+import LedgerSyncPanel from './bookkeeping/LedgerSyncPanel'
 
 const CATEGORY_OPTIONS = Object.entries(CATEGORY_LABELS) as [FridgeCategory, string][]
 
@@ -33,6 +36,7 @@ export default function FridgeApp() {
   const [loaded, setLoaded] = useState(false)
   const [open, setOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [compareOpen, setCompareOpen] = useState(false)
   const [selected, setSelected] = useState<FridgeItem | null>(null)
   const [hint, setHint] = useState('')
 
@@ -45,15 +49,15 @@ export default function FridgeApp() {
   useEffect(() => {
     void reload()
     const onSynced = () => void reload()
-    window.addEventListener(FRIDGE_SYNCED_EVENT, onSynced)
-    return () => window.removeEventListener(FRIDGE_SYNCED_EVENT, onSynced)
+    window.addEventListener(BOOKKEEPING_SYNCED_EVENT, onSynced)
+    return () => window.removeEventListener(BOOKKEEPING_SYNCED_EVENT, onSynced)
   }, [reload])
 
   const persist = useCallback((next: FridgeState) => {
     const stamped = { ...next, updatedAt: new Date().toISOString() }
     setState(stamped)
     void saveFridgeState(stamped)
-      .then(() => scheduleFridgeSync())
+      .then(() => scheduleBookkeepingSync())
       .catch((e) => setHint(`保存失败：${String(e)}`))
   }, [])
 
@@ -301,7 +305,21 @@ export default function FridgeApp() {
             )}
           </details>
 
-          <FridgeSyncPanel onReady={() => void reload()} />
+          {/* 比价：只在真正展开时读账本库（loadAllRecords 会扫整个 bk: 区间） */}
+          <details
+            className="rounded-xl border border-white/15 bg-white/5 p-3"
+            open={compareOpen}
+            onToggle={(e) => setCompareOpen(e.currentTarget.open)}
+          >
+            <summary className="cursor-pointer text-sm font-medium">比价（同一商品的历史价）</summary>
+            {compareOpen && (
+              <div className="mt-2">
+                <PriceComparePanel />
+              </div>
+            )}
+          </details>
+
+          <LedgerSyncPanel title="数据同步组（生活账本）" onReady={() => void reload()} />
 
           {hint && <p className="text-xs text-white/60">{hint}</p>}
           <p className="text-[11px] text-white/40">

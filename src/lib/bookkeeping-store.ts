@@ -36,15 +36,51 @@ export interface ComboItem {
 export type PriceKind = 'item' | 'combo' | 'voucher'
 export type BookkeepingType = 'tx' | 'price' | 'order'
 
+/** 照片引用：二进制存在数据组的 fs（/photos/YYYY/MM/…），doc 里只留元信息 */
+export interface LedgerPhotoRef {
+  /** 组内路径，例如 /photos/2026/12/ab12cd.jpg */
+  path: string
+  mime: string
+  w?: number
+  h?: number
+  bytes?: number
+  takenAt?: string
+  caption?: string
+  source?: string
+}
+
+/** 跨类型弱引用（不 join、不物化；持有方按需 get 一次） */
+export interface LedgerLinks {
+  productKey?: string
+  purchaseId?: string
+  dishId?: string
+  txId?: string
+  orderId?: string
+  /** 跨库弱引用：日历库的 cal: 文档 id */
+  eventId?: string
+}
+
 interface BaseRecord {
   id: string
   type: BookkeepingType
   date: string // YYYY-MM-DD
   createdAt: number
   source?: string
+  /** 统一信封字段：导入幂等键 */
+  clientId?: string
+  photos?: LedgerPhotoRef[]
+  links?: LedgerLinks
 }
 
-/** 流水（收入 / 支出） */
+/** 电商 / 采购平台：京东、淘宝，或导入时的任意来源名（例如「盒马」） */
+export type BookkeepingPlatform = 'jd' | 'taobao' | (string & {})
+
+/** 平台显示名：认得出京东/淘宝就翻译，其他（盒马、叮咚…）原样显示 */
+export function platformLabelOf(platform: string): string {
+  if (platform === 'jd') return '京东'
+  if (platform === 'taobao') return '淘宝'
+  return platform
+}
 export interface TxRecord extends BaseRecord {
   type: 'tx'
   direction: 'income' | 'expense'
@@ -57,7 +93,7 @@ export interface TxRecord extends BaseRecord {
   unitPrice?: number
   items?: OrderItem[]
   // 以下电商订单字段仅订单记录使用（普通流水恒为 undefined），放到此处仅为让 tx/order 共用渲染逻辑
-  platform?: 'jd' | 'taobao'
+  platform?: BookkeepingPlatform
   account?: string
   orderId?: string
   status?: string
@@ -87,7 +123,7 @@ export function priceTotalOf(r: Extract<PriceRecord, { kind: 'item' }>): number 
 /** 电商订单（京东 / 淘宝） */
 export interface OrderRecord extends BaseRecord {
   type: 'order'
-  platform: 'jd' | 'taobao'
+  platform: BookkeepingPlatform
   account?: string
   orderId: string
   status?: string

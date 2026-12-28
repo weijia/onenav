@@ -1,50 +1,86 @@
 /**
- * 生活记录的导入面板：文件 / 粘贴 / 照片识别 → 预览 → 分发到对应原模块入库。
+ * 生活记录的导入面板：文件 / 粘贴 / 照片 → 预览（按 kind 分组、逐条可勾选）→ 路由入库。
  *
- * 全部在浏览器内完成，不新增后端：
- *  - 花费 / 价格 → `putRecords`（记账独立库，原模块同步链路不变）
- *  - 就餐账单   → `writeOrders`（点菜助手数据组，原按月分片不变）
- *  - 冰箱       → `mergeImport` + `saveFridgeState`（冰箱单文档，原同步不变）
- *  - 照片识别   → 经同源 CORS 代理调用 FreeLLMAPI，产出就餐账单 JSON 后走上面的就餐账单入库
+ * 与旧版的区别（设计见 docs/unified-ledger-design.md §4.2–4.4）：
+ *  - **不再让用户选目标**：粘/传什么，客户端按 `kind` 自动路由到账本或日历；
+ *  - 一个信封可以混多种 kind、多个目标（一张超市小票 = 采购单 + 食材入库 + 报价）；
+ *  - 预览按 kind 分组报数，每条标出"→ 记账 / → 冰箱 / → 日历"，口径与最终落库同源；
+ *  - 照片压缩后写数据组的 fs（`/photos/…`），文档里只留引用。
+ *
+ * 目标分派与幂等在 `import-targets.ts`，信封解析在 `import-envelope.ts`，都是纯逻辑。
  */
-import { useRef, useState } from 'react'
-import { Camera, FileUp, Upload, X } from 'lucide-react'
-import { putRecords } from '@/lib/bookkeeping-store'
-import { loadFridgeState, saveFridgeState } from '@/lib/fridge-db'
-import { scheduleFridgeSync } from '@/lib/fridge-sync'
-import { mergeImport, parseFridgeImport, type MergeMode } from '@/lib/fridge-import'
-import { normalizeOrder, parseImportText } from '../dish-order/format'
-import { writeOrders } from '../dish-order/store'
-import { parseBookkeepingImport } from './bookkeeping-import'
+import { useMemo, useRef, useState } from 'react'
+import { Camera, Clipboard, FileUp, ImagePlus, Loader2, Upload, X } from 'lucide-react'
+import { getBookkeepingDataGroup } from '@/lib/bookkeeping-sync'
+import {
+  KIND_DESTINATION,
+  KIND_LABELS,
+  MAX_IMPORT_RECORDS,
+  ONENAV_IMPORT_VERSION,
+  parseOnenavImport,
+  type ImportAttachment,
+  type ImportRecord,
+} from './import-envelope'
+import {
+  commitImport,
+  groupPreview,
+  previewImport,
+  type CommitResult,
+  type ImportPreviewItem,
+} from './import-targets'
+import { compressImage, savePhoto } from './photos'
+import { AGENT_PROMPT, sampleOnenavImport } from './import-prompt'
 import { getProxyUrl, recognizeBill, setProxyUrl } from './llmProxy'
 
-type Target = 'bookkeeping' | 'dish-order' | 'fridge'
-
-const TARGETS: { id: Target; label: string; hint: string }[] = [
-  { id: 'bookkeeping', label: '花费 / 价格', hint: '流水与价格记录，入记账原库' },
-  { id: 'dish-order', label: '就餐账单', hint: '一次就餐一条，入点菜助手' },
-  { id: 'fridge', label: '冰箱', hint: '食材条目 / 订单，入电子冰箱' },
-]
-
 interface Props {
+  /** 导入完成后回调（页面据此重读各库） */
   onImported?: () => void
 }
 
+interface PhotoDraft {
+  /** 归属的记录 eventId；空表示还没归属，不落盘 */
+  ref: string
+  name: string
+  bytes: number
+  dataUrl: string
+}
+
+function todayStr(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function ResultLine({ label, r }: { label: string; r: CommitResult }) {
+  return (
+    <li>
+      <span className="text-white/80">{label}</span>：新增 {r.added}，跳过 {r.skipped}，失败 {r.failed}
+      {r.errors.length > 0 && <span className="text-rose-200/80">（{r.errors[0]}）</span>}
+    </li>
+  )
+}
+
 export default function LifeLogImportPanel({ onImported }: Props) {
-  const [target, setTarget] = useState<Target>('bookkeeping')
   const [text, setText] = useState('')
-  const [preview, setPreview] = useState<{ ok: number; skipped: number; detail: string[] } | null>(null)
+  const [parsed, setParsed] = useState<{ records: ImportRecord[]; attachments: ImportAttachment[]; warnings: string[] } | null>(
+    null,
+  )
+  const [unchecked, setUnchecked] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [mergeMode, setMergeMode] = useState<MergeMode>('skip')
+  const [photos, setPhotos] = useState<PhotoDraft[]>([])
+  const [photoRef, setPhotoRef] = useState('')
+  const [note, setNote] = useState('')
+  const [result, setResult] = useState<Record<'ledger' | 'calendar', CommitResult> | null>(null)
   const [proxy, setProxy] = useState(getProxyUrl())
-  const [photoNote, setPhotoNote] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
-  const photoRef = useRef<HTMLInputElement>(null)
+  const photoRefInput = useRef<HTMLInputElement>(null)
+  const billRef = useRef<HTMLInputElement>(null)
 
   function reset() {
-    setPreview(null)
+    setParsed(null)
+    setUnchecked(new Set())
     setError('')
+    setResult(null)
   }
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -56,13 +92,37 @@ export default function LifeLogImportPanel({ onImported }: Props) {
     } catch (err) {
       setError(`读取文件失败：${String(err)}`)
     }
+    e.target.value = ''
   }
 
-  /** 照片 → base64 dataURL → 经代理识别 → 文本回填（可先改再确认导入） */
-  async function onPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+  /** 附加照片：压缩后先留在内存，确认导入时再落盘 */
+  async function onAttachPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? [])
+    e.target.value = ''
+    if (!files.length) return
+    setError('')
+    setBusy(true)
+    try {
+      for (const f of files) {
+        const compressed = await compressImage(f)
+        setPhotos((prev) => [
+          ...prev,
+          { ref: photoRef.trim() || prev[0]?.ref || '', name: f.name, bytes: compressed.bytes, dataUrl: compressed.dataUrl },
+        ])
+      }
+      setNote((n) => n || `已附加 ${files.length} 张照片（压缩后 < 400KB）`)
+    } catch (err) {
+      setError(`照片处理失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 拍照识别账单：经代理让模型产出 onenav-import 信封文本，回填到输入框（可先改再确认） */
+  async function onRecognizeBill(e: React.ChangeEvent<HTMLInputElement>) {
     reset()
-    setPhotoNote('')
     const f = e.target.files?.[0]
+    e.target.value = ''
     if (!f) return
     setBusy(true)
     try {
@@ -73,11 +133,17 @@ export default function LifeLogImportPanel({ onImported }: Props) {
         reader.readAsDataURL(f)
       })
       const res = await recognizeBill({ imageDataUrl: dataUrl })
-      setTarget('dish-order')
-      setText(JSON.stringify(res.orders.map((o) => ({ ...o, id: undefined })), null, 2))
-      setPhotoNote(
-        `识别到 ${res.orders.length} 条记录` + (res.warnings.length ? `；提示：${res.warnings.join('；')}` : ''),
-      )
+      const records = res.orders.map((o) => ({
+        kind: 'meal',
+        date: o.date,
+        ...(o.restaurant ? { restaurant: o.restaurant } : {}),
+        ...(o.meal ? { meal: o.meal } : {}),
+        items: o.items,
+        total: o.total ?? null,
+        source: 'photo-agent',
+      }))
+      setText(JSON.stringify({ version: ONENAV_IMPORT_VERSION, source: 'photo-agent', records }, null, 2))
+      setNote(`识别到 ${res.orders.length} 条就餐记录` + (res.warnings.length ? `；提示：${res.warnings.join('；')}` : ''))
     } catch (err) {
       setError(
         `${err instanceof Error ? err.message : String(err)}（若模型不支持图片，可先用系统 OCR 提取文字后粘贴进来）`,
@@ -87,88 +153,87 @@ export default function LifeLogImportPanel({ onImported }: Props) {
     }
   }
 
-  /** 本地校验并生成预览（不写库） */
+  /** 校验并生成预览（不写库） */
   function doPreview() {
     reset()
     if (!text.trim()) {
       setError('先粘贴 JSON、选择文件，或用照片识别')
       return
     }
-    try {
-      if (target === 'bookkeeping') {
-        const { records, skipped } = parseBookkeepingImport(text)
-        setPreview({
-          ok: records.length,
-          skipped,
-          detail: records.map((r) => {
-            if (r.type === 'tx') {
-              return `${r.date} 流水 ¥${r.amount} ${r.category}${r.note ? ` · ${r.note}` : ''}`
-            }
-            if (r.type === 'price') {
-              return `${r.date} 价格 ${r.kind === 'item' ? r.product : r.name}`
-            }
-            return `${r.date} 订单 ¥${r.amount}`
-          }),
-        })
-      } else if (target === 'dish-order') {
-        const raws = parseImportText(text)
-        const orders = []
-        const detail: string[] = []
-        let skipped = 0
-        for (const raw of raws) {
-          const res = normalizeOrder(raw)
-          if (res.ok) {
-            orders.push(res.order)
-            detail.push(`${res.order.date} ${res.order.restaurant ?? res.order.meal ?? '就餐'} · ${res.order.items.length} 道菜`)
-          } else {
-            skipped++
-            detail.push(`跳过：${res.error}`)
-          }
-        }
-        if (orders.length === 0) throw new Error('没有通过校验的就餐记录')
-        setPreview({ ok: orders.length, skipped, detail })
-      } else {
-        const res = parseFridgeImport(text)
-        if (!res.ok) throw new Error(res.errors.join('；'))
-        setPreview({
-          ok: res.items.length + res.orders.length,
-          skipped: 0,
-          detail: [
-            ...res.items.map((i) => `食材 ${i.name} ${i.qty}${i.unit}`),
-            ...res.orders.map((o) => `订单 ${o.source} · ${o.items.length} 项`),
-            ...res.warnings,
-          ],
-        })
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+    const res = parseOnenavImport(text)
+    if (res.errors.length) {
+      setError(res.errors.join('；'))
+      return
     }
+    setParsed({ records: res.records, attachments: res.attachments, warnings: res.warnings })
+    setUnchecked(new Set())
   }
 
-  /** 确认导入：真正写库，复用原模块的存储函数 */
+  const items: ImportPreviewItem[] = useMemo(() => (parsed ? previewImport(parsed.records) : []), [parsed])
+  const checkedRecords = useMemo(() => {
+    if (!parsed) return []
+    return parsed.records.filter((_, i) => !unchecked.has(`${i}`))
+  }, [parsed, unchecked])
+  const groups = useMemo(() => (parsed ? groupPreview(items) : []), [items, parsed])
+
   async function doImport() {
-    if (!preview) return
+    if (!parsed || checkedRecords.length === 0) return
     setBusy(true)
     setError('')
     try {
-      if (target === 'bookkeeping') {
-        const { records } = parseBookkeepingImport(text)
-        await putRecords(records)
-      } else if (target === 'dish-order') {
-        const raws = parseImportText(text)
-        const orders = raws.map((r) => normalizeOrder(r)).filter((r) => r.ok).map((r) => (r as any).order)
-        await writeOrders(orders)
-      } else {
-        const res = parseFridgeImport(text)
-        if (!res.ok) throw new Error(res.errors.join('；'))
-        const state = await loadFridgeState()
-        const merged = mergeImport(state, res, mergeMode)
-        await saveFridgeState(merged.state)
-        scheduleFridgeSync()
+      // 照片先落盘（组未连接就跳过并说明）
+      const photosByRef: Record<string, { path: string; mime: string; w?: number; h?: number; bytes?: number; caption?: string; source?: string }[]> =
+        {}
+      const group = getBookkeepingDataGroup()
+      const attachByRef = new Map<string, ImportAttachment[]>()
+      for (const att of parsed.attachments) {
+        if (!att.ref) continue
+        const list = attachByRef.get(att.ref) ?? []
+        list.push(att)
+        attachByRef.set(att.ref, list)
       }
-      setPreview(null)
+
+      const pending: PhotoDraft[] = photos.filter((p) => p.ref.trim())
+      const unassigned = photos.length - pending.length
+      if (photos.length) {
+        if (!group) {
+          setNote('数据同步组未连接：照片这次不落盘，记录仍会导入（照片可稍后补）')
+        } else {
+          for (const [ref, atts] of attachByRef) {
+            for (const att of atts) {
+              const compressed = await compressImage(
+                await (await fetch(att.dataUrl)).blob(),
+              )
+              const saved = await savePhoto(group, compressed, {
+                date: checkedRecords.find((r) => r.eventId === ref || r.clientId === ref)?.date ?? todayStr(),
+                caption: att.caption,
+                source: 'import',
+              })
+              photosByRef[ref] = [...(photosByRef[ref] ?? []), saved]
+            }
+          }
+          for (const p of pending) {
+            const compressed = await compressImage(await (await fetch(p.dataUrl)).blob())
+            const saved = await savePhoto(group, compressed, {
+              date: checkedRecords.find((r) => r.eventId === p.ref)?.date ?? todayStr(),
+              caption: p.name,
+              source: 'import',
+            })
+            photosByRef[p.ref] = [...(photosByRef[p.ref] ?? []), saved]
+          }
+        }
+      }
+      if (unassigned > 0) setNote(`有 ${unassigned} 张照片没有填归属 eventId，已忽略`)
+
+      const res = await commitImport(checkedRecords, { photos: photosByRef })
+      setResult(res)
+      setParsed(null)
+      setPhotos([])
       setText('')
-      setPhotoNote('导入完成 ✅')
+      setNote(
+        `导入完成：账本新增 ${res.ledger.added}，日历新增 ${res.calendar.added}` +
+          (res.ledger.skipped || res.calendar.skipped ? `，重复跳过 ${res.ledger.skipped + res.calendar.skipped}` : ''),
+      )
       onImported?.()
     } catch (err) {
       setError(`导入失败：${err instanceof Error ? err.message : String(err)}`)
@@ -177,29 +242,23 @@ export default function LifeLogImportPanel({ onImported }: Props) {
     }
   }
 
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(AGENT_PROMPT)
+      setNote('提示词已复制，粘给任意 Agent 即可')
+    } catch {
+      setError('复制失败：浏览器不允许访问剪贴板，可手动选中下面文本复制')
+    }
+  }
+
   return (
     <div className="space-y-3">
-      {/* 目标选择 */}
-      <div className="flex flex-wrap gap-2">
-        {TARGETS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              setTarget(t.id)
-              reset()
-            }}
-            title={t.hint}
-            className={`rounded-lg px-3 py-1.5 text-sm transition ${
-              target === t.id ? 'bg-emerald-600 text-white' : 'bg-white/10 text-white/70 hover:bg-white/20'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <p className="text-xs text-white/50">
+        一个入口，不用先选"这是导到哪个应用"：贴 JSON、选文件或拍照，客户端按每条记录的 <code className="text-white/70">kind</code>{' '}
+        自动进账本（记账 / 冰箱 / 点菜）或日历。一次最多 {MAX_IMPORT_RECORDS} 条。
+      </p>
 
-      {/* 来源 */}
+      {/* 三个通道 */}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <button
           type="button"
@@ -210,26 +269,60 @@ export default function LifeLogImportPanel({ onImported }: Props) {
         </button>
         <button
           type="button"
-          onClick={() => photoRef.current?.click()}
+          onClick={() => billRef.current?.click()}
           disabled={busy}
           className="flex items-center gap-1 rounded bg-cyan-600 px-2.5 py-1.5 hover:bg-cyan-500 disabled:opacity-40"
         >
           <Camera className="h-4 w-4" /> 拍照识别账单
         </button>
-        {target === 'fridge' && (
-          <select
-            value={mergeMode}
-            onChange={(e) => setMergeMode(e.target.value as MergeMode)}
-            className="rounded border border-white/10 bg-black/30 px-2 py-1.5"
-            title="同名同间室的条目如何处理"
-          >
-            <option value="skip">重复时跳过</option>
-            <option value="overwrite">重复时覆盖</option>
-          </select>
-        )}
+        <button
+          type="button"
+          onClick={() => photoRefInput.current?.click()}
+          disabled={busy}
+          className="flex items-center gap-1 rounded bg-white/10 px-2.5 py-1.5 hover:bg-white/20 disabled:opacity-40"
+          title="照片会压缩到最长边 1600px、约 400KB 后存进数据组"
+        >
+          <ImagePlus className="h-4 w-4" /> 附加照片
+        </button>
+        <button
+          type="button"
+          onClick={copyPrompt}
+          className="flex items-center gap-1 rounded bg-white/10 px-2.5 py-1.5 hover:bg-white/20"
+        >
+          <Clipboard className="h-4 w-4" /> 复制给 Agent 的提示词
+        </button>
         <input ref={fileRef} type="file" accept=".json,application/json" onChange={onFile} className="hidden" />
-        <input ref={photoRef} type="file" accept="image/*" onChange={onPhoto} className="hidden" />
+        <input ref={billRef} type="file" accept="image/*" onChange={onRecognizeBill} className="hidden" />
+        <input ref={photoRefInput} type="file" accept="image/*" multiple onChange={onAttachPhoto} className="hidden" />
       </div>
+
+      {photos.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-white/5 p-2 text-xs">
+          <span className="text-white/60">附加照片 {photos.length} 张</span>
+          <input
+            value={photoRef}
+            onChange={(e) => {
+              setPhotoRef(e.target.value)
+              const v = e.target.value.trim()
+              setPhotos((prev) => prev.map((p) => ({ ...p, ref: v })))
+            }}
+            placeholder="归属 eventId（与记录里的 eventId 一致）"
+            className="w-56 rounded border border-white/10 bg-black/30 px-2 py-1 outline-none"
+          />
+          {photos.map((p, i) => (
+            <span key={i} className="flex items-center gap-1 rounded bg-white/10 px-1.5 py-0.5">
+              {p.name} · {Math.round(p.bytes / 1024)}KB
+              <button
+                type="button"
+                onClick={() => setPhotos((prev) => prev.filter((_, j) => j !== i))}
+                className="text-white/50 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       <textarea
         value={text}
@@ -237,14 +330,8 @@ export default function LifeLogImportPanel({ onImported }: Props) {
           setText(e.target.value)
           reset()
         }}
-        rows={6}
-        placeholder={
-          target === 'bookkeeping'
-            ? '粘贴流水 / 价格 JSON，例如 {"date":"2026-12-23","type":"expense","category":"餐饮","amount":35}'
-            : target === 'dish-order'
-              ? '粘贴就餐账单 JSON，或点上面「拍照识别账单」'
-              : '粘贴 fridge-import/v1 格式 JSON，例如 {"version":"fridge-import/v1","items":[{"name":"鲜牛奶","qty":2,"unit":"盒","category":"dairy"}]}'
-        }
+        rows={7}
+        placeholder={`粘贴 ${ONENAV_IMPORT_VERSION} 信封 JSON，例如：\n{"version":"${ONENAV_IMPORT_VERSION}","records":[{"kind":"expense","date":"2026-12-27","amount":35,"category":"餐饮"}]}`}
         className="w-full rounded-lg border border-white/10 bg-black/30 p-2 font-mono text-xs outline-none focus:border-white/30"
       />
 
@@ -257,18 +344,32 @@ export default function LifeLogImportPanel({ onImported }: Props) {
         >
           <Upload className="h-4 w-4" /> 校验预览
         </button>
-        {preview && (
+        <button
+          type="button"
+          onClick={() => {
+            setText(sampleOnenavImport(todayStr()))
+            reset()
+          }}
+          className="rounded px-2 py-1.5 text-xs text-white/50 hover:bg-white/10"
+        >
+          插入示例
+        </button>
+        {parsed && (
           <button
             type="button"
             onClick={() => void doImport()}
-            disabled={busy}
+            disabled={busy || checkedRecords.length === 0}
             className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium hover:bg-emerald-500 disabled:opacity-40"
           >
-            确认导入 {preview.ok} 条
+            确认导入 {checkedRecords.length} 条
           </button>
         )}
-        {photoNote && <span className="text-xs text-cyan-200/80">{photoNote}</span>}
-        {busy && <span className="text-xs text-white/50">处理中…</span>}
+        {busy && (
+          <span className="flex items-center gap-1 text-xs text-white/50">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> 处理中…
+          </span>
+        )}
+        {note && <span className="text-xs text-cyan-200/80">{note}</span>}
       </div>
 
       {error && (
@@ -278,20 +379,69 @@ export default function LifeLogImportPanel({ onImported }: Props) {
         </div>
       )}
 
-      {preview && (
-        <div className="rounded-lg border border-white/10 bg-white/5 p-2 text-xs text-white/70">
+      {result && (
+        <ul className="rounded-lg border border-white/10 bg-white/5 p-2 text-xs text-white/70">
+          <ResultLine label="生活账本（记账 / 冰箱 / 点菜）" r={result.ledger} />
+          <ResultLine label="日历" r={result.calendar} />
+        </ul>
+      )}
+
+      {parsed && (
+        <div className="space-y-2 rounded-lg border border-white/10 bg-white/5 p-2 text-xs text-white/70">
           <p className="font-medium text-white/85">
-            待导入 {preview.ok} 条{preview.skipped ? ` · 跳过 ${preview.skipped} 条` : ''}
-          </p>
-          <ul className="mt-1 max-h-40 space-y-0.5 overflow-auto">
-            {preview.detail.map((d, i) => (
-              <li key={i} className="truncate">
-                {d}
-              </li>
+            待导入 {checkedRecords.length} 条
+            {groups.map((g) => (
+              <span key={`${g.kind}-${g.target}`} className="ml-2 rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/70">
+                {KIND_LABELS[g.kind]} {g.count} → {KIND_DESTINATION[g.kind]}
+              </span>
             ))}
+          </p>
+          <ul className="max-h-52 space-y-0.5 overflow-auto">
+            {items.map((item, i) => {
+              const on = !unchecked.has(`${i}`)
+              return (
+                <li key={`${item.key}-${i}`} className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={(e) => {
+                      setUnchecked((prev) => {
+                        const next = new Set(prev)
+                        if (e.target.checked) next.delete(`${i}`)
+                        else next.add(`${i}`)
+                        return next
+                      })
+                    }}
+                    className="mt-0.5"
+                  />
+                  <span className={on ? '' : 'text-white/30 line-through'}>
+                    {item.label}
+                    {item.eventId ? <span className="ml-1 text-white/35">[{item.eventId}]</span> : null}
+                  </span>
+                </li>
+              )
+            })}
           </ul>
+          {parsed.warnings.length > 0 && (
+            <details className="text-white/45">
+              <summary className="cursor-pointer">有 {parsed.warnings.length} 条提示</summary>
+              <ul className="mt-1 space-y-0.5">
+                {parsed.warnings.map((w, i) => (
+                  <li key={i}>· {w}</li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       )}
+
+      {/* 提示词全文（复制失败时可手动选） */}
+      <details className="rounded-lg border border-white/10 bg-white/5 p-2 text-xs">
+        <summary className="cursor-pointer text-white/60">给 Agent 的提示词（含两条硬规则）</summary>
+        <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-[11px] leading-relaxed text-white/60">
+          {AGENT_PROMPT}
+        </pre>
+      </details>
 
       {/* 代理地址（密钥只在服务器端，前端不存） */}
       <details className="rounded-lg border border-white/10 bg-white/5 p-2 text-xs">
@@ -306,7 +456,7 @@ export default function LifeLogImportPanel({ onImported }: Props) {
             type="button"
             onClick={() => {
               setProxyUrl(proxy)
-              setPhotoNote('代理地址已保存')
+              setNote('代理地址已保存')
             }}
             className="rounded bg-white/10 px-2 py-1 hover:bg-white/20"
           >

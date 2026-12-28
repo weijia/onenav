@@ -1,5 +1,8 @@
 /**
- * 「关注股票」的同步链路（与 fridge-sync / bookkeeping-sync 同一范式）。
+ * 「关注股票」的同步链路（手写范式，与 golf-sync 同类）。
+ *
+ * 账本类应用（记账 / 冰箱 / 点菜 / 生活记录）已统一到 zen-fs-pouch-sync + 同一个账本库，
+ * 股票仍保留自己的独立库与数据组，写法见 calendar-sync.ts / golf-sync.ts。
  *
  *   自选 PouchDB 库  --universal-sync-v2-->  zen-fs-config 数据组 fs  --数据组 SyncPair-->  后端
  *
