@@ -39,7 +39,7 @@
     "zen-fs-config-ui": "^0.6.24",
     "zen-fs-gitee": "^1.3.7",
     "zen-fs-github": "^1.1.3",
-    "zen-fs-pouch-sync": "file:vendor/zen-fs-pouch-sync-0.1.0.tgz",
+    "zen-fs-pouch-sync": "^0.1.1",
     "zen-fs-remotestoragejs": "^1.3.28",
     "zen-fs-sync": "^0.4.25",
     "zen-fs-webdav": "^0.1.9"
