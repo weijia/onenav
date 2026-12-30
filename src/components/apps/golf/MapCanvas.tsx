@@ -233,29 +233,15 @@ export default function MapCanvas(props: MapCanvasProps) {
       baseLayerRef.current = null
     }
 
-    const layer = L.tileLayer(p.url, {
+    baseLayerRef.current = L.tileLayer(p.url, {
       subdomains: p.subdomains,
       maxZoom: p.maxZoom,
       attribution: p.attribution,
-      // 切图/拖动时立刻补瓦片，减少「旧图卡一块」的观感
-      keepBuffer: 3,
-      updateWhenIdle: false,
-      updateWhenZooming: false,
     }).addTo(map)
-    baseLayerRef.current = layer
     prevCrsRef.current = p.crs
 
-    // 瓦片偶发失败时 Leaflet 会继续显示上一级瓦片，看起来像一块旧图卡在图上。
-    // 失败就从失败点重绘一次（只重试一轮，避免弱网下无限重试打满请求）。
-    let tileErrors = 0
-    layer.on('tileerror', () => {
-      tileErrors += 1
-      if (tileErrors > 1) return
-      window.setTimeout(() => {
-        if (baseLayerRef.current !== layer) return
-        layer.redraw()
-      }, 1200)
-    })
+    // 瓦片失败不做自动重绘：Leaflet 的淡入动画会被中途 redraw 打断，表现为整幅底图停在
+    // opacity:0 的灰底上（实测过，比偶发残留一块旧瓦片严重得多）。保留默认行为。
 
     // 坐标系切换必须重设视图中心：瓦片编号是按坐标系算的，
     // 只换 URL 不换中心会让整幅底图平移约 500–600 m（GCJ 与 WGS 的系统差）。
