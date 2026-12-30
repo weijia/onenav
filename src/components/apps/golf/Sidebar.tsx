@@ -24,6 +24,7 @@ import {
   WifiOff,
 } from 'lucide-react'
 import {
+  AREA_ACCESS_META,
   AREA_TYPES,
   AREA_TYPE_KEYS,
   BASEMAP_PROVIDERS,
@@ -421,6 +422,26 @@ export default function Sidebar(props: SidebarProps) {
                 )
               })}
             </div>
+          </div>
+
+          {/* 通行语义（球包车）：按语义整体收起/展开，与「区域类型」逐个勾选叠加生效 */}
+          <div>
+            <p className="text-xs text-white/40 mb-1">通行语义（球包车）</p>
+            <CheckRow
+              label={`${AREA_ACCESS_META.forbidden.label}（${AREA_ACCESS_META.forbidden.hint}）`}
+              color={AREA_ACCESS_META.forbidden.color}
+              checked={layerPrefs.showForbidden !== false}
+              onChange={(v) => onLayerChange({ showForbidden: v })}
+            />
+            <CheckRow
+              label={`${AREA_ACCESS_META.drivable.label}（${AREA_ACCESS_META.drivable.hint}）`}
+              color={AREA_ACCESS_META.drivable.color}
+              checked={layerPrefs.showDrivable !== false}
+              onChange={(v) => onLayerChange({ showDrivable: v })}
+            />
+            <p className="text-[11px] text-white/35 leading-4 pt-0.5">
+              关掉某一项只会隐藏该语义的区域，下方「区域类型」的逐个勾选仍然生效。
+            </p>
           </div>
 
           {/* 区域类型 */}

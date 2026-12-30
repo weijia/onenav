@@ -121,6 +121,8 @@ const AREA_TO_FEATURE: Record<string, string> = {
   closed: 'outOfBounds',
   cartPath: 'cartPath',
   cartpath: 'cartPath',
+  // 「球包车可行区」是面，导航引擎里同样归 cartPath（可行驶面），与点状 cartpath 同一语义
+  cartway: 'cartPath',
   rest: 'rest',
 }
 

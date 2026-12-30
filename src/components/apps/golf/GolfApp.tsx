@@ -18,6 +18,8 @@ import GolfSyncPanel from '@/components/apps/golf-nav/GolfSyncPanel'
 import {
   FACILITY_TYPES,
   AREA_TYPES,
+  AREA_TYPE_KEYS,
+  areaAccess,
   createDefaultGolfData,
   facilityTitle,
   getBasemap,
@@ -65,6 +67,9 @@ function defaultPrefs(holeCount: number): LayerPrefs {
     areaTypes: {},
     showDistanceLines: true,
     basemap: 'amap-vector',
+    // 两个通行语义总开关默认都开：打开先看到全部标注，再按需只留禁入或只留可通行
+    showForbidden: true,
+    showDrivable: true,
   }
 }
 
@@ -169,6 +174,13 @@ export default function GolfApp() {
   // 注意：这段必须放在 locateAndCenter 声明之后 —— 在声明前引用会被
   // react-hooks（React Compiler）判成「变量在声明前被访问」。
   const autoLocatedRef = useRef(false)
+  /**
+   * 挂载时快照一份「当前球场数据」，供自动定位判断要不要飞视野时使用。
+   * 用 ref 而不是直接读 data：data 首帧是 fallback，随后异步读库替换，
+   * 早先正是在 effect 里读到了 fallback，才出现"开页被拖到默认中心 / 我的位置"。
+   */
+  const bootDataRef = useRef(data)
+  bootDataRef.current = data
 
   /** 可见洞：单洞视图只看当前洞（同时仍尊重图层面板里该洞的勾选） */
   const visibleHoles = useMemo(() => {
@@ -596,8 +608,14 @@ export default function GolfApp() {
     if (autoLocatedRef.current) return
     autoLocatedRef.current = true
     if (!('geolocation' in navigator) || !window.isSecureContext) return
+    // 球场已经有标注时，开页只静默启动 GPS（地图上打蓝点、供导航用），不把视野拽到"我的位置"。
+    // 之前无条件居中，人在外地打开页面就会被拖离球场，看起来像"数据丢了/回到默认中心"。
     const t = window.setTimeout(() => {
-      if (!gpsActive) locateAndCenter()
+      if (gpsActive) return
+      const d = bootDataRef.current
+      const hasCourseData = (d.facilities?.length ?? 0) + (d.areas?.length ?? 0) > 0
+      if (hasCourseData) handleLocate()
+      else locateAndCenter()
     }, 400)
     return () => window.clearTimeout(t)
     // 仅挂载时执行一次；locateAndCenter/gpsActive 用初始值即可
@@ -609,9 +627,9 @@ export default function GolfApp() {
       hasCenteredOnUserRef.current = false
       return
     }
-    // 首次拿到位置就一定居中一次（不论 GPS 是从地图按钮还是侧边栏开关启动的），
-    // 之后只在用户主动点定位按钮时才再居中，避免走动过程中视野被反复拽走。
-    if (pendingCenterOnUserRef.current || !hasCenteredOnUserRef.current) {
+    // 只有「明确要居中」的路径才飞视野：用户点定位按钮 / 空球场开页自动居中。
+    // 后台静默启动的 GPS（球场已有标注时）只打蓝点，不拽视野——否则人不在球场时一开页就被拖走。
+    if (pendingCenterOnUserRef.current) {
       hasCenteredOnUserRef.current = true
       pendingCenterOnUserRef.current = false
       flyToTarget(userLocation.lng, userLocation.lat, 17)
@@ -714,6 +732,8 @@ export default function GolfApp() {
           visibleFacilityTypes={visibleFacilityTypes}
           visibleHoles={visibleHoles}
           visibleAreaTypes={visibleAreaTypes}
+          showForbidden={layerPrefs.showForbidden !== false}
+          showDrivable={layerPrefs.showDrivable !== false}
           showLines={layerPrefs.showDistanceLines}
           manageMode={manageMode}
           unit={unit}
@@ -885,11 +905,28 @@ export default function GolfApp() {
                   onChange={(e) => setNewAreaType(e.target.value as AreaShape['type'])}
                   className="px-1.5 py-1 rounded bg-white/10 text-white text-xs outline-none"
                 >
-                  {Object.entries(AREA_TYPES).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v.label}
-                    </option>
-                  ))}
+                  {/* 按通行语义分组：要画"球包车能走的范围"直接在第一组里选，不用翻整张表 */}
+                  <optgroup label="可通行区（球包车可行驶）">
+                    {AREA_TYPE_KEYS.filter((k) => areaAccess(k) === 'drivable').map((k) => (
+                      <option key={k} value={k}>
+                        {AREA_TYPES[k].label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="禁入区（球包车不得驶入）">
+                    {AREA_TYPE_KEYS.filter((k) => areaAccess(k) === 'forbidden').map((k) => (
+                      <option key={k} value={k}>
+                        {AREA_TYPES[k].label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="其他">
+                    {AREA_TYPE_KEYS.filter((k) => areaAccess(k) === 'neutral').map((k) => (
+                      <option key={k} value={k}>
+                        {AREA_TYPES[k].label}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
                 <button
                   onClick={() => {

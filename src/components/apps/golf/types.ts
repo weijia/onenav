@@ -79,11 +79,24 @@ export interface FacilityPoint {
 export type AreaType =
   | 'water' // 水域
   | 'bunker' // 沙坑群
+  | 'green' // 果岭（面）—— 球包车禁入
+  | 'tee' // 发球台（面）—— 球包车禁入
+  | 'fairway' // 球道（面）
+  | 'cartway' // 球包车可行区域（面）—— 导航用的"可行驶范围"真值
   | 'rough' // 长草区
   | 'ob' // 界外
   | 'woods' // 树林
   | 'closed' // 禁区 / 施工区
   | 'rest' // 休息区（楼盘 / 大楼框）
+
+/**
+ * 区域的「通行语义」：与具体地形类型解耦，用于两个总开关（显示禁入区 / 显示可通行区）。
+ *  - forbidden：球包车不得驶入（果岭、发球台、沙坑、水域、树林、界外、施工区）
+ *  - drivable ：球包车可以行驶（球包车可行区）
+ *  - neutral  ：不参与通行判定（球道、长草区、休息区等，仍按类型勾选单独控制）
+ * 语义按类型固定声明，不做运行时推断，避免同一块地两次出现两种结论。
+ */
+export type AreaAccess = 'forbidden' | 'drivable' | 'neutral'
 
 export interface AreaShape {
   id: string
@@ -128,6 +141,10 @@ export interface LayerPrefs {
   showDistanceLines: boolean
   /** 当前底图 provider id */
   basemap: string
+  /** 禁入区总开关（语义维度，默认开） */
+  showForbidden: boolean
+  /** 可通行区总开关（语义维度，默认开） */
+  showDrivable: boolean
 }
 
 // ───────────────────────────────────────────────────────────
@@ -225,16 +242,57 @@ export interface AreaTypeMeta {
   fillOpacity: number
   /** 虚线样式（OB 用虚线边框） */
   dashArray?: string
+  /** 通行语义（决定它归「禁入区」还是「可通行区」总开关管） */
+  access: AreaAccess
 }
 
 export const AREA_TYPES: Record<AreaType, AreaTypeMeta> = {
-  water: { label: '水域', color: '#1d4ed8', fillColor: '#3b82f6', fillOpacity: 0.35 },
-  bunker: { label: '沙坑群', color: '#ca8a04', fillColor: '#facc15', fillOpacity: 0.45 },
-  rough: { label: '长草区', color: '#4d7c0f', fillColor: '#84cc16', fillOpacity: 0.28 },
-  ob: { label: '界外 OB', color: '#dc2626', fillColor: '#ef4444', fillOpacity: 0.06, dashArray: '6 6' },
-  woods: { label: '树林', color: '#14532d', fillColor: '#166534', fillOpacity: 0.35 },
-  closed: { label: '禁区/施工', color: '#6b7280', fillColor: '#9ca3af', fillOpacity: 0.35, dashArray: '4 4' },
-  rest: { label: '休息区', color: '#a855f7', fillColor: '#a855f7', fillOpacity: 0.18 },
+  water: { label: '水域', color: '#1d4ed8', fillColor: '#3b82f6', fillOpacity: 0.35, access: 'forbidden' },
+  bunker: { label: '沙坑群', color: '#ca8a04', fillColor: '#facc15', fillOpacity: 0.45, access: 'forbidden' },
+  green: { label: '果岭', color: '#15803d', fillColor: '#22c55e', fillOpacity: 0.3, access: 'forbidden' },
+  tee: { label: '发球台', color: '#1e40af', fillColor: '#3b82f6', fillOpacity: 0.26, access: 'forbidden' },
+  fairway: { label: '球道', color: '#0284c7', fillColor: '#38bdf8', fillOpacity: 0.18, access: 'neutral' },
+  cartway: {
+    label: '球包车可行区',
+    color: '#22d3ee',
+    fillColor: '#06b6d4',
+    fillOpacity: 0.22,
+    dashArray: '8 4',
+    access: 'drivable',
+  },
+  rough: { label: '长草区', color: '#4d7c0f', fillColor: '#84cc16', fillOpacity: 0.28, access: 'neutral' },
+  ob: { label: '界外 OB', color: '#dc2626', fillColor: '#ef4444', fillOpacity: 0.06, dashArray: '6 6', access: 'forbidden' },
+  woods: { label: '树林', color: '#14532d', fillColor: '#166534', fillOpacity: 0.35, access: 'forbidden' },
+  closed: { label: '禁区/施工', color: '#6b7280', fillColor: '#9ca3af', fillOpacity: 0.35, dashArray: '4 4', access: 'forbidden' },
+  rest: { label: '休息区', color: '#a855f7', fillColor: '#a855f7', fillOpacity: 0.18, access: 'neutral' },
+}
+
+/** 两个通行语义总开关的展示信息（侧栏分组标题、图例色） */
+export const AREA_ACCESS_META: Record<'forbidden' | 'drivable', { label: string; hint: string; color: string }> = {
+  forbidden: { label: '禁入区', hint: '球包车不得驶入', color: '#dc2626' },
+  drivable: { label: '可通行区', hint: '球包车可行驶', color: '#22d3ee' },
+}
+
+/** 某区域类型的通行语义（缺省视作 neutral，避免未登记类型被误判为禁入） */
+export function areaAccess(type: AreaType): AreaAccess {
+  return AREA_TYPES[type]?.access ?? 'neutral'
+}
+
+/**
+ * 区域是否该显示：同时受「类型勾选」与「通行语义总开关」两层控制。
+ * 与 MapCanvas 渲染、侧栏列表共用同一实现，避免两处口径不一致。
+ */
+export function areaVisible(
+  type: AreaType,
+  typeVisible: Record<string, boolean>,
+  showForbidden: boolean,
+  showDrivable: boolean,
+): boolean {
+  if (typeVisible[type] === false) return false
+  const access = areaAccess(type)
+  if (access === 'forbidden') return showForbidden
+  if (access === 'drivable') return showDrivable
+  return true
 }
 
 export const AREA_TYPE_KEYS = Object.keys(AREA_TYPES) as AreaType[]

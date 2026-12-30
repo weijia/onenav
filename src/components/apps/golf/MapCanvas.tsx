@@ -18,6 +18,7 @@ import 'leaflet/dist/leaflet.css'
 import {
   AREA_TYPES,
   FACILITY_TYPES,
+  areaVisible,
   facilityColor,
   facilityTitle,
   getBasemap,
@@ -47,6 +48,10 @@ export interface MapCanvasProps {
   visibleHoles: Record<string, boolean>
   /** 区域类型 → 显隐 */
   visibleAreaTypes: Record<string, boolean>
+  /** 禁入区总开关（语义维度） */
+  showForbidden: boolean
+  /** 可通行区总开关（语义维度） */
+  showDrivable: boolean
   /** 码数线总开关 */
   showLines: boolean
   manageMode: boolean
@@ -208,19 +213,56 @@ export default function MapCanvas(props: MapCanvasProps) {
   }, [props.drawMode])
 
   // ── 2. 底图切换 ──────────────────────────────────────
+  /** 上一次实际使用的瓦片坐标系：切底图时据此把视野换算回存储坐标，再按新坐标系重设视图 */
+  const prevCrsRef = useRef<'gcj02' | 'wgs84' | null>(null)
+
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
+
+    const p = getBasemap(handlersRef.current.basemapId)
+    const prev = prevCrsRef.current
+    const cur = map.getCenter()
+    const zoom = map.getZoom()
+    // 先把「当前视野」按旧底图的坐标系还原成存储坐标（GCJ-02）
+    const [slng, slat] =
+      prev === 'wgs84' ? wgs84ToGcj02(cur.lng, cur.lat) : [cur.lng, cur.lat]
+
     if (baseLayerRef.current) {
       map.removeLayer(baseLayerRef.current)
       baseLayerRef.current = null
     }
-    const p = getBasemap(handlersRef.current.basemapId)
-    baseLayerRef.current = L.tileLayer(p.url, {
+
+    const layer = L.tileLayer(p.url, {
       subdomains: p.subdomains,
       maxZoom: p.maxZoom,
       attribution: p.attribution,
+      // 切图/拖动时立刻补瓦片，减少「旧图卡一块」的观感
+      keepBuffer: 3,
+      updateWhenIdle: false,
+      updateWhenZooming: false,
     }).addTo(map)
+    baseLayerRef.current = layer
+    prevCrsRef.current = p.crs
+
+    // 瓦片偶发失败时 Leaflet 会继续显示上一级瓦片，看起来像一块旧图卡在图上。
+    // 失败就从失败点重绘一次（只重试一轮，避免弱网下无限重试打满请求）。
+    let tileErrors = 0
+    layer.on('tileerror', () => {
+      tileErrors += 1
+      if (tileErrors > 1) return
+      window.setTimeout(() => {
+        if (baseLayerRef.current !== layer) return
+        layer.redraw()
+      }, 1200)
+    })
+
+    // 坐标系切换必须重设视图中心：瓦片编号是按坐标系算的，
+    // 只换 URL 不换中心会让整幅底图平移约 500–600 m（GCJ 与 WGS 的系统差）。
+    if (prev && prev !== p.crs) {
+      const [dlng, dlat] = p.crs === 'wgs84' ? gcj02ToWgs84(slng, slat) : [slng, slat]
+      map.setView(L.latLng(dlat, dlng), Math.min(zoom, p.maxZoom), { animate: false })
+    }
   }, [props.basemapId])
 
   // ── 3. 渲染设施点 / 区域 / 码数线 ────────────────────
@@ -229,6 +271,8 @@ export default function MapCanvas(props: MapCanvasProps) {
     h: props.visibleHoles,
     a: props.visibleAreaTypes,
     l: props.showLines,
+    af: props.showForbidden,
+    ad: props.showDrivable,
   })
 
   useEffect(() => {
@@ -237,7 +281,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     if (!group || !map) return
     group.clearLayers()
 
-    const { data, visibleFacilityTypes, visibleHoles, visibleAreaTypes, showLines, manageMode, unit } =
+    const { data, visibleFacilityTypes, visibleHoles, visibleAreaTypes, showForbidden, showDrivable, showLines, manageMode, unit } =
       handlersRef.current
 
     // 3.1 设施点
@@ -275,7 +319,8 @@ export default function MapCanvas(props: MapCanvasProps) {
     for (const a of data.areas) {
       // 同上：checkbox 用 `!== false` 判勾选，这里必须用同一套语义，
       // 否则默认空对象 {} 会把所有区域当成「未勾选」而整片不渲染。
-      if (visibleAreaTypes[a.type] === false) continue
+      // 再叠一层通行语义总开关（禁入区 / 可通行区），与侧栏共用 areaVisible 同一口径。
+      if (!areaVisible(a.type, visibleAreaTypes, showForbidden, showDrivable)) continue
       if (a.hole !== undefined && visibleHoles[String(a.hole)] === false) continue
       const meta = AREA_TYPES[a.type]
       if (!meta) continue
