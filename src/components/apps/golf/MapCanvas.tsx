@@ -53,6 +53,8 @@ export interface MapCanvasProps {
   visibleHoles: Record<string, boolean>
   /** 区域类型 → 显隐 */
   visibleAreaTypes: Record<string, boolean>
+  /** 取景框（球场边界）显示开关；它只是标定范围参考，不是要素 */
+  showBounds?: boolean
   /** 禁入区总开关（语义维度） */
   showForbidden: boolean
   /** 可通行区总开关（语义维度） */
@@ -290,6 +292,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     l: props.showLines,
     af: props.showForbidden,
     ad: props.showDrivable,
+    bd: props.showBounds,
   })
 
   useEffect(() => {
@@ -330,6 +333,24 @@ export default function MapCanvas(props: MapCanvasProps) {
         handlersRef.current.onMoveFacility(f.id, lng2, lat2)
       })
       marker.addTo(group)
+    }
+
+    // 3.15 取景框（球场边界）—— 只是「在哪个范围内标定」的参考框，不是要素：
+    //      青绿虚线、不填充、不可点选，既不进区域列表也不参与并列统计。
+    const bounds = handlersRef.current.data.bounds
+    if (bounds && bounds.hidden !== true && handlersRef.current.showBounds !== false) {
+      const rings = (bounds.paths ?? [])
+        .filter((r) => r.length >= 3)
+        .map((r) => r.map(([lng2, lat2]) => ll(lng2, lat2)))
+      if (rings.length) {
+        L.polygon(rings, {
+          color: '#0d9488',
+          weight: 2,
+          dashArray: '12 6',
+          fill: false,
+          interactive: false,
+        }).addTo(group)
+      }
     }
 
     // 3.2 区域（多边形 / 圆形）
@@ -411,7 +432,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     // 直接把场地边界减去所有 forbidden 面，把结果（外环 + 洞）画成一层青色的面。
     // 洞的位置露出底图，等于「这里车进不去」；剩下的青色就是球包车能开的地方。
     if (handlersRef.current.showAutoDrivable !== false) {
-      const { parts } = computeAutoDrivable(data.areas)
+      const { parts } = computeAutoDrivable(data.areas, { bounds: data.bounds })
       for (const poly of parts) {
         const latlngs = poly.map((ring) => ring.map(([lng2, lat2]) => ll(lng2, lat2)))
         if (latlngs.length === 0 || latlngs[0].length < 3) continue
@@ -431,6 +452,7 @@ export default function MapCanvas(props: MapCanvasProps) {
   }, [
     props.data.facilities,
     props.data.areas,
+    props.data.bounds,
     props.data.lines,
     visSig,
     props.manageMode,

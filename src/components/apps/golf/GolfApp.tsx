@@ -78,6 +78,8 @@ function defaultPrefs(holeCount: number): LayerPrefs {
     showDrivable: true,
     // 「圈禁区、剩下的是可行区」这条路线默认打开：打开就能看到可行区随禁区一起收缩
     showAutoDrivable: true,
+    // 取景框（球场边界）默认显示：它只是标定范围的参考虚线框，不是要素
+    showBounds: true,
   }
 }
 
@@ -108,7 +110,11 @@ export default function GolfApp() {
   const [drawMode, setDrawMode] = useState<DrawMode>('none')
   const [newFacilityType, setNewFacilityType] = useState<FacilityPoint['type']>('tee')
   const [newFacilitySubtype, setNewFacilitySubtype] = useState<string>('white')
-  const [newAreaType, setNewAreaType] = useState<AreaShape['type']>('water')
+  /**
+   * 绘制类型：普通区域类型 + 伪类型 `bounds`（取景框）。
+   * 取景框不是要素——它落在 `data.bounds`（course 级容器）上，不进 areas 列表。
+   */
+  const [newAreaType, setNewAreaType] = useState<AreaShape['type'] | 'bounds'>('water')
   /** 等宽带（中心线）绘制时的带宽，米；默认 3 米贴合真实球车道宽度 */
   const [newBandWidth, setNewBandWidth] = useState<number>(3)
   const [tempPoints, setTempPoints] = useState<[number, number][]>([])
@@ -290,6 +296,8 @@ export default function GolfApp() {
       }
 
       if (drawMode === 'circle' && manageMode) {
+        // 取景框只支持多边形：圆形没有「顺着场地边界」的语义，直接忽略
+        if (newAreaType === 'bounds') return
         // 点一下即为圆心，默认半径 50 米，之后可拖边缘手柄调整
         const a: AreaShape = {
           id: uid('a'),
@@ -322,6 +330,14 @@ export default function GolfApp() {
       setTempPoints([])
       return
     }
+    // 取景框：写进 course 级 bounds（追加一个环），不生成 area
+    if (newAreaType === 'bounds') {
+      const paths = [...(data.bounds?.paths ?? []), tempPoints]
+      commit({ ...data, bounds: { ...(data.bounds ?? {}), paths, name: data.bounds?.name ?? '球场取景框' } })
+      setTempPoints([])
+      setSelected(null)
+      return
+    }
     const a: AreaShape = {
       id: uid('a'),
       hole: activeHole ?? undefined,
@@ -338,6 +354,11 @@ export default function GolfApp() {
   /** 结束等宽带（中心线）绘制：中心线 + 宽度 → 面 */
   const finishBand = useCallback(() => {
     if (tempPoints.length < 2) {
+      setTempPoints([])
+      return
+    }
+    // 取景框是闭合面，等宽带（开口折线）没有意义，忽略
+    if (newAreaType === 'bounds') {
       setTempPoints([])
       return
     }
@@ -782,7 +803,10 @@ export default function GolfApp() {
    * 每次区域几何变化都重算一次：圈完一块禁区，可行区立刻跟着收缩，
    * 不用等保存、也不用切页面。侧栏与地图读的是同一份结果，口径不会分叉。
    */
-  const autoDrivable = useMemo(() => computeAutoDrivable(data.areas), [data.areas])
+  const autoDrivable = useMemo(
+    () => computeAutoDrivable(data.areas, { bounds: data.bounds }),
+    [data.areas, data.bounds],
+  )
 
   const sidebarProps = {
     data,
@@ -894,6 +918,7 @@ export default function GolfApp() {
           showForbidden={layerPrefs.showForbidden !== false}
           showDrivable={layerPrefs.showDrivable !== false}
           showAutoDrivable={layerPrefs.showAutoDrivable !== false}
+          showBounds={layerPrefs.showBounds !== false}
           showLines={layerPrefs.showDistanceLines}
           manageMode={manageMode}
           unit={unit}
@@ -1063,9 +1088,13 @@ export default function GolfApp() {
               <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-900/90 border border-white/15">
                 <select
                   value={newAreaType}
-                  onChange={(e) => setNewAreaType(e.target.value as AreaShape['type'])}
+                  onChange={(e) => setNewAreaType(e.target.value as AreaShape['type'] | 'bounds')}
                   className="px-1.5 py-1 rounded bg-white/10 text-white text-xs outline-none"
                 >
+                  {/* 取景框单独一档：它不是地物，只是「在哪个范围内标定」的容器 */}
+                  <optgroup label="取景框（球场边界，非要素）">
+                    <option value="bounds">取景框（球场边界）</option>
+                  </optgroup>
                   {/* 按通行语义分组：要画"球包车能走的范围"直接在第一组里选，不用翻整张表 */}
                   <optgroup label="可通行区（球包车可行驶）">
                     {AREA_TYPE_KEYS.filter((k) => areaAccess(k) === 'drivable').map((k) => (

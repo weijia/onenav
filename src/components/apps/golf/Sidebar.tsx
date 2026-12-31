@@ -32,6 +32,7 @@ import {
   BASEMAP_PROVIDERS,
   FACILITY_TYPES,
   FACILITY_TYPE_KEYS,
+  boundsAreaM2,
   facilityTitle,
   type AreaShape,
   type FacilityPoint,
@@ -55,11 +56,11 @@ export interface SidebarProps {
   layerPrefs: LayerPrefs
   onLayerChange: (patch: Partial<LayerPrefs>) => void
   /**
-   * 自动可行区（= 场地边界 − 禁入区）的即时结果。
+   * 自动可行区（= 取景框 − 禁入区）的即时结果。
    * 侧栏只做展示与开关，几何由 GolfApp 用 computeAutoDrivable 算好后传进来，
    * 保证「地图上画的那片青色」和「侧栏写的面积」是同一份结果。
    */
-  autoDrivable?: { siteCount: number; forbiddenCount: number; areaM2: number }
+  autoDrivable?: { boundsCount: number; forbiddenCount: number; areaM2: number }
   manageMode: boolean
   onToggleManage: () => void
   selected: SelectedRef | null
@@ -166,6 +167,10 @@ export default function Sidebar(props: SidebarProps) {
     onStopNavigate,
     onClose,
   } = props
+
+  /** 取景框（球场边界）的环数 / 面积：只作参考显示，不进区域列表 */
+  const boundsRingCount = data.bounds?.paths?.length ?? 0
+  const boundsM2 = boundsAreaM2(data.bounds)
 
   /** 当前洞的 Tee → Green 码数（按 Tee 分级分组） */
   const holeInfo = useMemo(() => {
@@ -475,6 +480,23 @@ export default function Sidebar(props: SidebarProps) {
             </p>
           </div>
 
+          {/* 取景框：球场边界只是标定范围的参考框，不是一类地物 */}
+          <div>
+            <p className="text-xs text-white/40 mb-1">取景框（球场边界）</p>
+            <CheckRow
+              label="显示取景框（虚线，不是要素）"
+              color="#0d9488"
+              checked={layerPrefs.showBounds !== false}
+              onChange={(v) => onLayerChange({ showBounds: v })}
+            />
+            <p className="text-[11px] text-white/35 leading-4 pt-0.5">
+              取景框只回答「在哪个范围内标定」，不进区域列表、不参与并列统计；
+              {boundsM2 > 0
+                ? `当前 ${(boundsM2 / 10000).toFixed(1)} ha（${boundsRingCount} 个环）。`
+                : '当前还没有取景框：在「画多边形」里选「取景框」描一圈即可。'}
+            </p>
+          </div>
+
           {/* 自动可行区：圈禁区反推可行驶面（不再逐段描球车道） */}
           <div className="pt-1">
             <p className="text-xs text-white/40 mb-1">自动可行区（禁区反推）</p>
@@ -484,14 +506,14 @@ export default function Sidebar(props: SidebarProps) {
               checked={layerPrefs.showAutoDrivable !== false}
               onChange={(v) => onLayerChange({ showAutoDrivable: v })}
             />
-            {autoDrivable && autoDrivable.siteCount > 0 ? (
+            {autoDrivable && autoDrivable.boundsCount > 0 ? (
               <p className="text-[11px] text-white/35 leading-4 pt-0.5">
-                场地边界 {autoDrivable.siteCount} 块 − 禁入面 {autoDrivable.forbiddenCount} 块 ≈{' '}
+                取景框 {autoDrivable.boundsCount} 环 − 禁入面 {autoDrivable.forbiddenCount} 块 ≈{' '}
                 {(autoDrivable.areaM2 / 10000).toFixed(2)} 万 m²
               </p>
             ) : (
               <p className="text-[11px] text-amber-300/80 leading-4 pt-0.5">
-                还没有「场地边界」面：先用区域类型里的「场地边界」沿球道外围画一圈，再圈禁区（果岭 / 沙坑 / 水域 /
+                还没有取景框：先在「画多边形」里选「取景框」沿球场外围描一圈，再圈禁区（果岭 / 沙坑 / 水域 /
                 林地 / 界外），剩余部分自动成为可行区。
               </p>
             )}

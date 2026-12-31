@@ -77,7 +77,6 @@ export interface FacilityPoint {
 // ───────────────────────────────────────────────────────────
 
 export type AreaType =
-  | 'site' // 场地边界（面）—— 球包车「可活动范围」的外轮廓，自动可行区以它为基准
   | 'water' // 水域
   | 'bunker' // 沙坑群
   | 'green' // 果岭（面）—— 球包车禁入
@@ -125,6 +124,49 @@ export interface AreaShape {
 }
 
 // ───────────────────────────────────────────────────────────
+// 取景框（球场边界）—— 容器级，不是与树林等并列的要素
+// ───────────────────────────────────────────────────────────
+
+/**
+ * 取景框：只在「哪个范围内标定」这件事上有意义。
+ *
+ * 为什么单独放一份、不放进 areas：
+ *   1. 它没有通行语义（既不是禁区也不是可通行区），和树林/沙坑并列会被当成一类地物；
+ *   2. 全场只能有一个（可以被道路分成多块，用多个环表达），而区域可以有很多个；
+ *   3. 它是派生的基准，不是被标注的对象：可行区 = 取景框 − 禁入面。
+ *
+ * 画不画出来只是显示开关（hidden / layerPrefs.showBounds），不影响几何与导航。
+ */
+export interface CourseBounds {
+  /** 环（GCJ-02，[lng, lat]，不要求首尾闭合）。球场被道路/河流切成多块时给多个环 */
+  paths: [number, number][][]
+  name?: string
+  note?: string
+  /** 只影响渲染，不动几何 */
+  hidden?: boolean
+}
+
+/** 取景框面积（平方米，球面近似）；无环或有退化环时返回 0 */
+export function boundsAreaM2(bounds?: CourseBounds): number {
+  if (!bounds?.paths?.length) return 0
+  let total = 0
+  for (const ring of bounds.paths) {
+    if (ring.length < 3) continue
+    const lat0 = ring[0][1]
+    const kx = 111320 * Math.cos((lat0 * Math.PI) / 180)
+    const ky = 111320
+    let s = 0
+    for (let i = 0; i < ring.length; i += 1) {
+      const [x1, y1] = [ring[i][0] * kx, ring[i][1] * ky]
+      const [x2, y2] = [ring[(i + 1) % ring.length][0] * kx, ring[(i + 1) % ring.length][1] * ky]
+      s += x1 * y2 - x2 * y1
+    }
+    total += Math.abs(s) / 2
+  }
+  return total
+}
+
+// ───────────────────────────────────────────────────────────
 // 码数线 / 测距线
 // ───────────────────────────────────────────────────────────
 
@@ -156,6 +198,8 @@ export interface LayerPrefs {
   showForbidden: boolean
   /** 可通行区总开关（语义维度，默认开） */
   showDrivable: boolean
+  /** 取景框（球场边界）显示开关，默认开；它只是标定范围参考，不参与通行判定 */
+  showBounds?: boolean
   /**
    * 「自动可行区」派生图层开关（默认开）：
    * 可行区 = 场地边界 − 所有禁入区，不需要再逐段描球车道。
@@ -174,6 +218,11 @@ export interface GolfData {
   /** 地图中心 [lng, lat]（GCJ-02） */
   center: [number, number]
   zoom: number
+  /**
+   * 取景框（球场边界）：标定范围的外轮廓，不是要素。
+   * 旧文档里它可能是 areas 里 type='site' 的面，normalizeCourses 会迁移到这里。
+   */
+  bounds?: CourseBounds
   holes: Hole[]
   facilities: FacilityPoint[]
   areas: AreaShape[]
@@ -270,9 +319,9 @@ export interface AreaTypeMeta {
 }
 
 export const AREA_TYPES: Record<AreaType, AreaTypeMeta> = {
-  // 场地边界不参与通行判定（它只是「可活动范围」的外轮廓），
-  // 真正决定能不能开的是「自动可行区 = 场地 − 禁入区」这条派生图层。
-  site: { label: '场地边界', color: '#0d9488', fillColor: '#14b8a6', fillOpacity: 0.05, dashArray: '12 6', access: 'neutral' },
+  // 【取景框不是要素】球场边界见 CourseBounds（容器级），不在这里注册。
+  // 它只是「可活动范围」的外轮廓/取景框，只能有一个（可分多环），
+  // 不进区域列表、不参与并列统计；真正决定能不能开的是「自动可行区 = 取景框 − 禁入区」。
   water: { label: '水域', color: '#1d4ed8', fillColor: '#3b82f6', fillOpacity: 0.35, access: 'forbidden' },
   bunker: { label: '沙坑群', color: '#ca8a04', fillColor: '#facc15', fillOpacity: 0.45, access: 'forbidden' },
   green: { label: '果岭', color: '#15803d', fillColor: '#22c55e', fillOpacity: 0.3, access: 'forbidden' },
@@ -512,6 +561,8 @@ export interface CourseSnapshot {
   name: string
   center: [number, number]
   zoom: number
+  /** 取景框（球场边界），随球场一起存/取 */
+  bounds?: CourseBounds
   holes: Hole[]
   facilities: FacilityPoint[]
   areas: AreaShape[]
@@ -544,6 +595,7 @@ export function captureCourse(d: GolfData): CourseSnapshot {
     name: d.courseName?.trim() || '未命名球场',
     center: d.center,
     zoom: d.zoom,
+    bounds: d.bounds,
     holes: d.holes ?? [],
     facilities: d.facilities ?? [],
     areas: d.areas ?? [],
@@ -589,6 +641,7 @@ export function switchToCourse(d: GolfData, targetId: string): GolfData {
     courseId: target.id,
     center: target.center,
     zoom: target.zoom,
+    bounds: target.bounds,
     holes: target.holes,
     facilities: target.facilities,
     areas: target.areas,
@@ -618,22 +671,54 @@ export function removeCourseFromLibrary(d: GolfData, id: string): GolfData {
  *  - 没有 courseId → 补一个（旧文档 = 一个球场）
  *  - 没有 courseLibrary → 空数组
  *  - 库里条目缺要素数组时补空，避免列表/切换时炸
+ *  - **取景框迁移**：旧文档把球场边界当成 areas 里 type='site' 的面（和树林并列），
+ *    这里把它抽出来变成 course 级 bounds，并从 areas 里移除，避免继续按要素渲染与统计。
  */
 export function normalizeCourses(d: GolfData): GolfData {
-  const library = (d.courseLibrary ?? []).map((c) => ({
-    ...c,
-    holes: c.holes ?? [],
-    facilities: c.facilities ?? [],
-    areas: c.areas ?? [],
-    lines: c.lines ?? [],
-    savedAt: c.savedAt ?? 0,
-  }))
+  const migrate = (course: {
+    bounds?: CourseBounds
+    areas?: AreaShape[]
+  }): { bounds?: CourseBounds; areas: AreaShape[] } => {
+    const all = course.areas ?? []
+    // 旧类型 'site'：已从 AreaType 联合里移除，这里按字符串识别并迁移
+    const legacy = all.filter((a) => (a.type as string) === 'site')
+    const areas = all.filter((a) => (a.type as string) !== 'site')
+    let bounds = course.bounds
+    if (!bounds && legacy.length) {
+      const paths = legacy
+        .map((a) => a.path)
+        .filter((p): p is [number, number][] => Array.isArray(p) && p.length >= 3)
+      if (paths.length) {
+        bounds = {
+          paths,
+          name: '球场取景框',
+          note: '由旧数据（区域里的“场地边界”面）自动迁移为取景框，不再是并列要素',
+        }
+      }
+    }
+    return { bounds, areas }
+  }
+
+  const top = migrate(d)
+  const library = (d.courseLibrary ?? []).map((c) => {
+    const m = migrate(c)
+    return {
+      ...c,
+      bounds: m.bounds,
+      holes: c.holes ?? [],
+      facilities: c.facilities ?? [],
+      areas: m.areas,
+      lines: c.lines ?? [],
+      savedAt: c.savedAt ?? 0,
+    }
+  })
   return {
     ...d,
     courseId: d.courseId ?? uid('c'),
+    bounds: top.bounds,
     holes: d.holes ?? [],
     facilities: d.facilities ?? [],
-    areas: d.areas ?? [],
+    areas: top.areas,
     lines: d.lines ?? [],
     courseLibrary: library,
   }

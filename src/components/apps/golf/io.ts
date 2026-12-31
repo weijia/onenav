@@ -126,6 +126,31 @@ export function toGeoJSON(data: GolfData): { type: 'FeatureCollection'; features
     })
   }
 
+  // 取景框（course 级，不是要素）：导出成 MultiPolygon，properties 里打 featureKind='bounds'
+  // 便于外部 GIS 里一眼区分「这是标定范围」而不是被标出来的地物。
+  if (data.bounds?.paths?.length) {
+    const rings = data.bounds.paths
+      .filter((r) => r.length >= 3)
+      .map((r) => {
+        const ring = [...r]
+        const first = ring[0]
+        const last = ring[ring.length - 1]
+        if (first[0] !== last[0] || first[1] !== last[1]) ring.push(first)
+        return ring
+      })
+    if (rings.length) {
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'MultiPolygon', coordinates: rings.map((r) => [r]) },
+        properties: {
+          featureKind: 'bounds',
+          name: data.bounds.name ?? '球场取景框',
+          note: data.bounds.note,
+        },
+      })
+    }
+  }
+
   return { type: 'FeatureCollection', features }
 }
 
@@ -149,11 +174,28 @@ export function fromGeoJSON(text: string): Partial<GolfData> {
   const facilities: FacilityPoint[] = []
   const areas: AreaShape[] = []
   const lines: DistanceLine[] = []
+  const boundRings: [number, number][][] = []
 
   for (const f of features) {
     const p = f.properties ?? {}
     const g = f.geometry ?? ({} as GjFeature['geometry'])
     const kind = p.featureKind
+
+    if (kind === 'bounds') {
+      // 取景框：只收环，不进 areas（它不是要素）
+      if (g.type === 'MultiPolygon') {
+        for (const poly of g.coordinates as [number, number][][][]) {
+          const ring = poly?.[0] ?? []
+          const path = ring.slice(0, Math.max(0, ring.length - 1))
+          if (path.length >= 3) boundRings.push(path)
+        }
+      } else if (g.type === 'Polygon') {
+        const ring = (g.coordinates as [number, number][][])[0] ?? []
+        const path = ring.slice(0, Math.max(0, ring.length - 1))
+        if (path.length >= 3) boundRings.push(path)
+      }
+      continue
+    }
 
     if (kind === 'facility' && g.type === 'Point') {
       const [lng, lat] = g.coordinates as [number, number]
@@ -223,7 +265,9 @@ export function fromGeoJSON(text: string): Partial<GolfData> {
     }
   }
 
-  return { facilities, areas, lines }
+  const out: Partial<GolfData> = { facilities, areas, lines }
+  if (boundRings.length) out.bounds = { paths: boundRings, name: '球场取景框' }
+  return out
 }
 
 // ───────────────────────────────────────────────────────────
@@ -318,6 +362,8 @@ export function applyImport(base: GolfData, incoming: Partial<GolfData>, mode: I
       facilities: incoming.facilities ?? [],
       areas: incoming.areas ?? [],
       lines: incoming.lines ?? [],
+      // 取景框：导入里没带就保留原样，别让一次「覆盖」把边界洗掉
+      bounds: incoming.bounds ?? base.bounds,
       courseLibrary: base.courseLibrary,
     }
   }
@@ -335,6 +381,7 @@ export function applyImport(base: GolfData, incoming: Partial<GolfData>, mode: I
     facilities: mergeById(base.facilities, incoming.facilities ?? []),
     areas: mergeById(base.areas, incoming.areas ?? []),
     lines: mergeById(base.lines, incoming.lines ?? []),
+    bounds: incoming.bounds ?? base.bounds,
   }
 }
 

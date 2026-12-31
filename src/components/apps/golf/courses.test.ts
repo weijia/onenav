@@ -150,4 +150,30 @@ describe('旧数据迁移', () => {
     const d = normalizeCourses({ ...createDefaultGolfData(), courseId: 'c_fixed' })
     expect(d.courseId).toBe('c_fixed')
   })
+
+  it('旧文档把球场边界画成 type=site 的面：迁到 course 级 bounds，并从 areas 里摘掉', () => {
+    const ring: [number, number][] = [
+      [114.12, 22.489],
+      [114.122, 22.489],
+      [114.122, 22.491],
+      [114.12, 22.491],
+    ]
+    const legacy = {
+      ...createDefaultGolfData(),
+      courseId: 'c_legacy_site',
+      areas: [
+        { id: 'a_site', type: 'site', kind: 'polygon' as const, path: ring, name: '场地边界AB' },
+        { id: 'a_wood', type: 'woods', kind: 'polygon' as const, path: ring },
+      ],
+      bounds: undefined,
+    }
+    const d = normalizeCourses(legacy as never)
+    expect(d.bounds?.paths).toHaveLength(1)
+    expect(d.bounds?.paths[0]).toHaveLength(ring.length)
+    // 取景框不再作为要素留在 areas 里（否则又变成与树林并列的一类）
+    expect(d.areas.some((a) => (a.type as string) === 'site')).toBe(false)
+    expect(d.areas).toHaveLength(1)
+    // 库里存的快照也要迁移，否则切换球场后边界又丢了
+    expect(d.bounds?.name).toContain('取景框')
+  })
 })

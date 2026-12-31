@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { computeAutoDrivable, areaRing, circleRing, polygonAreaM2 } from './drivable'
-import type { AreaShape } from './types'
+import type { AreaShape, CourseBounds } from './types'
 
 /**
- * 自动可行区（场地边界 − 禁入区）的用例。
+ * 自动可行区（取景框 − 禁入区）的用例。
  *
  * 背景：用户 2026-12-31 换思路——不再逐段描 2.5~3.5 米宽的球车道（截图上只有 5~7 像素，
  * 连续两次取点取到修剪线上），改成「把禁区圈出来，剩下的就是可行区」，并且宁可多圈禁区。
- * 这里锁住四件事：
+ * 同一天用户又纠正了取景框语义：球场边界只是「在哪个范围内标定」的容器，
+ * 不是和树林并列的要素，因此它落在 course 级 `bounds` 上，不进 areas。
+ * 这里锁住五件事：
  *  1. 差集真的把禁区挖掉了（面积按预期减少、洞里不再有点）；
- *  2. 禁区越出场地边界时不会把边界外的部分算进可行区；
- *  3. 多个场地边界、多个禁区能一次算完；
- *  4. hidden 的区域默认不参与（与图上看到的一致）。
+ *  2. 禁区越出取景框时不会把框外的部分算进可行区；
+ *  3. 多个环的取景框、多个禁区能一次算完；
+ *  4. hidden 的区域默认不参与（与图上看到的一致）；
+ *  5. 取景框不再从 areas 里取（写成 area 的旧文档会被忽略，只剩兼容兜底）。
  */
 const SITE: [number, number][] = [
   [114.12, 22.489],
@@ -20,6 +23,8 @@ const SITE: [number, number][] = [
   [114.12, 22.491],
   [114.12, 22.489],
 ]
+
+const BOUNDS: CourseBounds = { paths: [SITE] }
 
 function makeArea(patch: Partial<AreaShape> & Pick<AreaShape, 'type'>): AreaShape {
   return {
@@ -34,19 +39,45 @@ function makeArea(patch: Partial<AreaShape> & Pick<AreaShape, 'type'>): AreaShap
 const SITE_AREA = polygonAreaM2([SITE])
 
 describe('computeAutoDrivable 自动可行区', () => {
-  it('没有场地边界时不产出可行区', () => {
+  it('没有取景框时不产出可行区', () => {
     const r = computeAutoDrivable([makeArea({ type: 'green' })])
     expect(r.parts).toHaveLength(0)
-    expect(r.siteCount).toBe(0)
+    expect(r.boundsCount).toBe(0)
+    expect(r.areaM2).toBe(0)
   })
 
-  it('有场地边界、没有禁区时，可行区 = 整个场地', () => {
-    const r = computeAutoDrivable([makeArea({ type: 'site', path: SITE })])
-    expect(r.siteCount).toBe(1)
+  it('老文档把边界留在 areas（type=site）时，仍按取景框兜底识别', () => {
+    // 迁移会把 site 搬进 bounds；这里模拟「库里还没跑迁移」的中间态，
+    // 兜底逻辑保证可行区面板不会因为迁移时序而先炸成 0。
+    const legacy = { ...makeArea({ type: 'green' }), type: 'site' as unknown as AreaShape['type'] }
+    const r = computeAutoDrivable([legacy], {})
+    expect(r.boundsCount).toBe(1)
+    expect(r.parts).toHaveLength(1)
+    // 一旦有了真取景框，areas 里的 site 就不再被当取景框
+    const r2 = computeAutoDrivable([legacy], { bounds: BOUNDS })
+    expect(r2.boundsCount).toBe(1)
+  })
+
+  it('有取景框、没有禁区时，可行区 = 整个取景框', () => {
+    const r = computeAutoDrivable([], { bounds: BOUNDS })
+    expect(r.boundsCount).toBe(1)
     expect(r.forbiddenCount).toBe(0)
     expect(r.parts).toHaveLength(1)
     expect(r.areaM2).toBeGreaterThan(SITE_AREA * 0.98)
     expect(r.areaM2).toBeLessThan(SITE_AREA * 1.02)
+  })
+
+  it('多环取景框按环数计数（如被道路切开的两块）', () => {
+    const second: [number, number][] = [
+      [114.124, 22.489],
+      [114.125, 22.489],
+      [114.125, 22.49],
+      [114.124, 22.49],
+      [114.124, 22.489],
+    ]
+    const r = computeAutoDrivable([], { bounds: { paths: [SITE, second] } })
+    expect(r.boundsCount).toBe(2)
+    expect(r.parts.length).toBeGreaterThanOrEqual(1)
   })
 
   it('挖掉一个中心方洞：面积减少且出现两个环（外环 + 洞）', () => {
@@ -57,10 +88,7 @@ describe('computeAutoDrivable 自动可行区', () => {
       [114.1206, 22.4904],
       [114.1206, 22.4896],
     ]
-    const r = computeAutoDrivable([
-      makeArea({ type: 'site', path: SITE }),
-      makeArea({ type: 'green', path: hole }),
-    ])
+    const r = computeAutoDrivable([makeArea({ type: 'green', path: hole })], { bounds: BOUNDS })
     expect(r.forbiddenCount).toBe(1)
     expect(r.parts).toHaveLength(1)
     expect(r.parts[0]).toHaveLength(2) // 外环 + 洞
@@ -68,7 +96,7 @@ describe('computeAutoDrivable 自动可行区', () => {
     expect(r.areaM2).toBeCloseTo(SITE_AREA - holeArea, -1)
   })
 
-  it('禁区越出场地边界时，只按边界内的部分相减（不会把外面算进来）', () => {
+  it('禁区越出取景框时，只按框内的部分相减（不会把外面算进来）', () => {
     // 一半在外面的禁区
     const half: [number, number][] = [
       [114.1218, 22.4898],
@@ -77,13 +105,10 @@ describe('computeAutoDrivable 自动可行区', () => {
       [114.1218, 22.4902],
       [114.1218, 22.4898],
     ]
-    const r = computeAutoDrivable([
-      makeArea({ type: 'site', path: SITE }),
-      makeArea({ type: 'water', path: half }),
-    ])
+    const r = computeAutoDrivable([makeArea({ type: 'water', path: half })], { bounds: BOUNDS })
     expect(r.areaM2).toBeLessThan(SITE_AREA)
     expect(r.areaM2).toBeGreaterThan(SITE_AREA * 0.8)
-    // 结果不得越界：所有输出点都要在场地范围内（含极小容差）
+    // 结果不得越界：所有输出点都要在取景框范围内（含极小容差）
     for (const poly of r.parts) {
       for (const ring of poly) {
         for (const [lng, lat] of ring) {
@@ -104,14 +129,16 @@ describe('computeAutoDrivable 自动可行区', () => {
       [114.1202, 22.4896],
       [114.1202, 22.4892],
     ]
-    const r = computeAutoDrivable([
-      makeArea({ type: 'site', path: SITE }),
-      makeArea({ type: 'green', path: a, id: 'g1' }),
-      makeArea({ type: 'bunker', path: a, id: 'b1' }),
-      makeArea({ type: 'water', path: a, id: 'w1' }),
-      // neutral 类型不参与相减
-      makeArea({ type: 'fairway', path: a, id: 'f1' }),
-    ])
+    const r = computeAutoDrivable(
+      [
+        makeArea({ type: 'green', path: a, id: 'g1' }),
+        makeArea({ type: 'bunker', path: a, id: 'b1' }),
+        makeArea({ type: 'water', path: a, id: 'w1' }),
+        // neutral 类型不参与相减
+        makeArea({ type: 'fairway', path: a, id: 'f1' }),
+      ],
+      { bounds: BOUNDS },
+    )
     expect(r.forbiddenCount).toBe(3)
     expect(r.areaM2).toBeCloseTo(SITE_AREA - polygonAreaM2([a]), -1)
   })
@@ -124,12 +151,11 @@ describe('computeAutoDrivable 自动可行区', () => {
       [114.1206, 22.4904],
       [114.1206, 22.4896],
     ]
-    const areas = [
-      makeArea({ type: 'site', path: SITE }),
-      makeArea({ type: 'green', path: hole, hidden: true }),
-    ]
-    expect(computeAutoDrivable(areas).forbiddenCount).toBe(0)
-    expect(computeAutoDrivable(areas, { includeHidden: true }).forbiddenCount).toBe(1)
+    const areas = [makeArea({ type: 'green', path: hole, hidden: true })]
+    expect(computeAutoDrivable(areas, { bounds: BOUNDS }).forbiddenCount).toBe(0)
+    expect(
+      computeAutoDrivable(areas, { bounds: BOUNDS, includeHidden: true }).forbiddenCount,
+    ).toBe(1)
   })
 
   it('等宽带与圆形禁区也能参与相减', () => {
@@ -145,14 +171,14 @@ describe('computeAutoDrivable 自动可行区', () => {
     }
     // cartway 是 drivable，不参与相减；换成 forbidden 的 closed 才是禁区
     const closedBand: AreaShape = { ...band, id: 'cl', type: 'closed' }
-    const r1 = computeAutoDrivable([makeArea({ type: 'site', path: SITE }), band])
+    const r1 = computeAutoDrivable([band], { bounds: BOUNDS })
     expect(r1.forbiddenCount).toBe(0)
-    const r2 = computeAutoDrivable([makeArea({ type: 'site', path: SITE }), closedBand])
+    const r2 = computeAutoDrivable([closedBand], { bounds: BOUNDS })
     expect(r2.forbiddenCount).toBe(1)
     expect(r2.areaM2).toBeLessThan(SITE_AREA)
 
     const circle: AreaShape = { id: 'c1', type: 'water', kind: 'circle', center: [114.121, 22.49], radius: 20 }
-    const r3 = computeAutoDrivable([makeArea({ type: 'site', path: SITE }), circle])
+    const r3 = computeAutoDrivable([circle], { bounds: BOUNDS })
     expect(r3.forbiddenCount).toBe(1)
     const expectCircle = Math.PI * 20 * 20
     // 32 边形比真圆略小（面积约 99.7%），用 1% 的相对容差即可

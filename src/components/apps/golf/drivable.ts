@@ -2,7 +2,10 @@
  * 「自动可行区」—— 用禁区反推可行驶面
  *
  * 思路（用户 2026-12-31 提出的第二次方案，比逐段描球车道稳得多）：
- *   可行区 = 场地边界 − 所有禁入区（果岭 / 发球台 / 沙坑 / 水域 / 树林 / 界外 / 施工区）
+ *   可行区 = 取景框（球场边界） − 所有禁入区（果岭 / 发球台 / 沙坑 / 水域 / 树林 / 界外 / 施工区）
+ *
+ * 注意「取景框」不是一类地物：它是 course 级的 CourseBounds（见 types.ts），
+ * 只回答「在哪个范围内标定」，不进区域列表、不参与并列统计。
  *
  * 为什么这样更稳：
  *   1. 球车道只有 2.5~3.5 米宽，在卫星截图上就是 5~7 个像素，靠肉眼看线取点连错两次；
@@ -11,12 +14,12 @@
  *      而漏圈一条球车道就会让导航把车带进沙坑或水塘（危险）。方向刚好反着，所以要偏保守。
  *
  * 因此这里不做「可行区内部求并」的复杂运算，只做一次稳健的布尔差：
- *   场地边界（可多个） 差 禁入面（可多个、可越出边界）
+ *   取景框（可多环） 差 禁入面（可多个、可越出边界）
  * 差集由 polygon-clipping 完成，输出仍是 [lng, lat] 的环（外环 + 洞）。
  */
 
 import polygonClipping from 'polygon-clipping'
-import type { AreaShape } from './types'
+import type { AreaShape, CourseBounds } from './types'
 import { areaAccess } from './types'
 import { bandPolygon } from './geo'
 
@@ -66,8 +69,8 @@ export interface DrivableResult {
   parts: Ring[][]
   /** 参与相减的禁区面数量（只统计真正交代了形状的） */
   forbiddenCount: number
-  /** 场地边界数量 */
-  siteCount: number
+  /** 取景框环数（0 = 还没定取景框，可行区不可用） */
+  boundsCount: number
   /** 结果面积（平方米，球面近似） */
   areaM2: number
 }
@@ -75,36 +78,44 @@ export interface DrivableResult {
 /**
  * 计算自动可行区。
  * @param areas 当前球场的全部区域（会自行按 hidden / access 过滤）
+ * @param opts.bounds 取景框（course 级，不是区域）。缺省时退回旧口径：
+ *   把 type='site' 的区域当取景框，兼容还没跑过迁移的老文档。
  * @param opts.includeHidden 是否把 hidden=true 的区域也算进几何（默认 false，与图上看到的一致）
  */
 export function computeAutoDrivable(
   areas: AreaShape[],
-  opts: { includeHidden?: boolean } = {},
+  opts: { includeHidden?: boolean; bounds?: CourseBounds } = {},
 ): DrivableResult {
   const visible = (a: AreaShape) => opts.includeHidden === true || !a.hidden
-  const sites = areas.filter((a) => a.type === 'site' && visible(a))
-  const siteRings = sites.map(areaRing).filter((r): r is Ring => !!r)
-  if (!siteRings.length) return { parts: [], forbiddenCount: 0, siteCount: 0, areaM2: 0 }
+  const boundsRings: Ring[] = (opts.bounds?.paths ?? [])
+    .filter((r) => Array.isArray(r) && r.length >= 3)
+    .map((r) => r as Ring)
+  // 兼容：老文档里取景框还住在 areas 里（type 已从 AreaType 移除，只能按字符串认）
+  const legacySites = areas.filter((a) => (a.type as string) === 'site' && visible(a))
+  const siteRings = boundsRings.length
+    ? boundsRings
+    : legacySites.map(areaRing).filter((r): r is Ring => !!r)
+  if (!siteRings.length) return { parts: [], forbiddenCount: 0, boundsCount: 0, areaM2: 0 }
 
   const forbidden = areas
     .filter((a) => areaAccess(a.type) === 'forbidden' && visible(a))
     .map(areaRing)
     .filter((r): r is Ring => !!r)
 
-  // 场地边界按 multi-polygon 处理，禁入面按一个 multi-polygon 处理；差集一次算完，
+  // 取景框按 multi-polygon 处理，禁入面按一个 multi-polygon 处理；差集一次算完，
   // 避免逐块相减时出现「A 减 B 再减 C」的累积误差。
-  const siteMulti = siteRings.map((r) => [closeRing(r)])
+  const boundsMulti = siteRings.map((r) => [closeRing(r)])
   const forbiddenMulti = forbidden.map((r) => [closeRing(r)])
 
   let diff: number[][][][]
   try {
     diff = forbiddenMulti.length
-      ? (polygonClipping.difference(siteMulti as never, forbiddenMulti as never) as unknown as number[][][][])
-      : (siteMulti as unknown as number[][][][])
+      ? (polygonClipping.difference(boundsMulti as never, forbiddenMulti as never) as unknown as number[][][][])
+      : (boundsMulti as unknown as number[][][][])
   } catch {
-    // 几何退化（自相交、重复点）时不让页面炸：退回「只有场地边界、没有挖洞」，
+    // 几何退化（自相交、重复点）时不让页面炸：退回「只有取景框、没有挖洞」，
     // 界面上会显示「禁入面未能相减」，由用户去修该面。
-    diff = siteMulti as unknown as number[][][][]
+    diff = boundsMulti as unknown as number[][][][]
   }
 
   const parts = diff
@@ -115,7 +126,7 @@ export function computeAutoDrivable(
 
   const areaM2 = parts.reduce((sum, poly) => sum + polygonAreaM2(poly), 0)
 
-  return { parts, forbiddenCount: forbidden.length, siteCount: siteRings.length, areaM2 }
+  return { parts, forbiddenCount: forbidden.length, boundsCount: siteRings.length, areaM2 }
 }
 
 /**
