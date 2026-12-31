@@ -1,0 +1,15 @@
+/*
+ * Leaflet 瓦片显示修正（必须在 leaflet/dist/leaflet.css 之后导入）
+ *
+ * 问题：Leaflet 默认把新瓦片先设成 opacity:0，再靠 CSS transition 淡入。
+ * 在内置浏览器 / 部分 GPU 合成环境下 transition 不触发，瓦片就一直停在
+ * opacity:0 —— DOM 里瓦片都在、都 loaded，但整幅地图表现为一片灰底。
+ *
+ * 修复：强制瓦片不透明度为 1、并去掉过渡，等于「无淡入」。注意这里不能用
+ * L.map({ fadeAnimation: false }) 来关：那个开关会让地图的飞行/平滑移动
+ * （flyTo）随之失效，是另一处坑。
+ */
+.leaflet-container .leaflet-tile {
+  opacity: 1 !important;
+  transition: none !important;
+}
