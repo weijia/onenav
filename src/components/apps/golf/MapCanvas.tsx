@@ -146,6 +146,14 @@ export default function MapCanvas(props: MapCanvasProps) {
       zoom: handlersRef.current.data.zoom,
       zoomControl: false,
       attributionControl: false,
+      /**
+       * 关掉瓦片淡入动画。
+       * Leaflet 默认会把新瓦片先设成 opacity:0，再靠 CSS transition 淡入；在
+       * 内置浏览器 / 部分 GPU 合成环境下 transition 不触发，瓦片就一直停在
+       * opacity:0，整幅地图表现为「灰底但 DOM 里 16 张瓦片都已加载」。
+       * 关掉淡入后瓦片直接以 opacity:1 插入，画面立即可见（代价是没有淡入效果）。
+       */
+      fadeAnimation: false,
     })
     mapRef.current = map
 
