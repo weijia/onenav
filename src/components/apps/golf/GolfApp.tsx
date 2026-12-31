@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
-import { Check, Circle, Locate, Menu, Plus, Ruler, Search, Square, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Check, Circle, Flag, Locate, Menu, Plus, Ruler, Search, Square, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { useSharedGolfData } from '@/lib/golf-shared'
 import GolfSyncPanel from '@/components/apps/golf-nav/GolfSyncPanel'
 import {
@@ -23,6 +23,10 @@ import {
   createDefaultGolfData,
   facilityTitle,
   getBasemap,
+  normalizeCourses,
+  removeCourseFromLibrary,
+  startNewCourse,
+  switchToCourse,
   uid,
   type AreaShape,
   type DistanceLine,
@@ -34,6 +38,7 @@ import { distanceMeters, formatDistance, wgs84ToGcj02, type DistanceUnit } from 
 import MapCanvas, { type DrawMode, type SelectedRef } from './MapCanvas'
 import Sidebar, { type ViewMode } from './Sidebar'
 import FeatureCard from './FeatureCard'
+import CoursePanel from './CoursePanel'
 import { applyImport, parseImportText, precacheTiles, toGeoJSON, type ImportMode } from './io'
 
 /** 管理模式固定口令（用户指定） */
@@ -119,6 +124,10 @@ export default function GolfApp() {
 
   const [precacheHint, setPrecacheHint] = useState<string | null>(null)
 
+  // 球场库（当前球场 + 已保存球场）
+  const [coursesOpen, setCoursesOpen] = useState(false)
+  const [viewCenter, setViewCenter] = useState<[number, number]>(data.center)
+
   // GPS / 导航
   const [userLocation, setUserLocation] = useState<{ lng: number; lat: number; accuracy: number } | null>(null)
   const [gpsActive, setGpsActive] = useState(false)
@@ -195,6 +204,17 @@ export default function GolfApp() {
 
   // ── 数据变更 ───────────────────────────────────────────
   const commit = useCallback((next: GolfData) => { void save(next) }, [save])
+
+  /**
+   * 旧数据迁移：老文档没有 courseId / courseLibrary，开页补一次（只补一次，不反复写库）。
+   * 补完当前球场就成了一本"只有一页"的球场书，之后新建/切换球场才有稳定的键。
+   */
+  const normalizedRef = useRef(false)
+  useEffect(() => {
+    if (loading || normalizedRef.current) return
+    normalizedRef.current = true
+    if (!data.courseId || !data.courseLibrary) commit(normalizeCourses(data))
+  }, [loading, data, commit])
 
   const patchFacility = useCallback(
     (id: string, patch: Partial<FacilityPoint>) => {
@@ -590,6 +610,77 @@ export default function GolfApp() {
     setFlyTo({ lng, lat, zoom, key: Date.now() })
   }, [])
 
+  // ── 球场库：选择 / 新建 / 重命名 / 删除 ──────────────────
+  /** 当前视野中心（新建球场、记住打开位置用）；地图还没就绪时退回已存中心 */
+  const currentViewCenter = useCallback((): [number, number] => {
+    const c = mapRef.current?.getCenter()
+    return c ? [c.lng, c.lat] : data.center
+  }, [data.center])
+
+  const openCourses = useCallback(() => {
+    setViewCenter(currentViewCenter())
+    setCoursesOpen(true)
+  }, [currentViewCenter])
+
+  /** 切换球场：当前球场自动进库，目标出库成为当前，地图飞到其中心 */
+  const handleSwitchCourse = useCallback(
+    (id: string) => {
+      const next = switchToCourse(data, id)
+      if (next === data) return
+      commit(next)
+      setSelected(null)
+      setTempPoints([])
+      setDrawMode('none')
+      setActiveHole(null)
+      setViewMode('all')
+      flyToTarget(next.center[0], next.center[1], next.zoom)
+      setCoursesOpen(false)
+    },
+    [data, commit, flyToTarget],
+  )
+
+  /** 新建球场：以当前视野中心为球场中心，18 洞空壳；原球场自动进库 */
+  const handleCreateCourse = useCallback(
+    (name: string) => {
+      const center = currentViewCenter()
+      const zoom = mapRef.current?.getZoom() ?? data.zoom
+      const next = startNewCourse(data, name, center, Math.max(15, Math.min(zoom, 19)))
+      commit(next)
+      setSelected(null)
+      setTempPoints([])
+      setDrawMode('none')
+      setActiveHole(null)
+      setViewMode('all')
+      flyToTarget(center[0], center[1], next.zoom)
+      setCoursesOpen(false)
+    },
+    [data, commit, currentViewCenter, flyToTarget],
+  )
+
+  const handleRenameCourse = useCallback(
+    (name: string) => {
+      const n = name.trim()
+      if (!n || n === data.courseName) return
+      commit({ ...data, courseName: n })
+    },
+    [data, commit],
+  )
+
+  const handleDeleteCourse = useCallback(
+    (id: string) => {
+      commit(removeCourseFromLibrary(data, id))
+    },
+    [data, commit],
+  )
+
+  /** 把当前球场记住的打开位置改成现在的视野 */
+  const handleUseViewCenter = useCallback(() => {
+    const center = currentViewCenter()
+    const zoom = mapRef.current?.getZoom() ?? data.zoom
+    commit({ ...data, center, zoom })
+    setViewCenter(center)
+  }, [commit, data, currentViewCenter])
+
   // ── 定位到「我的位置」 ────────────────────────────────
   // GPS 首次回调是异步的，所以先置一个待居中标记，等拿到坐标再飞行过去。
   const pendingCenterOnUserRef = useRef(false)
@@ -680,6 +771,7 @@ export default function GolfApp() {
     onPrecache: handlePrecache,
     precacheHint,
     onLocate: handleLocate,
+    onOpenCourses: openCourses,
     gpsActive,
     navigateTargetName: navTarget?.label ?? null,
     onStopNavigate: () => setNavTarget(null),
@@ -712,14 +804,25 @@ export default function GolfApp() {
 
       {/* 地图区 */}
       <div className="flex-1 relative min-w-0">
-        {/* 数据同步组入口（appId: golf） */}
-        <button
-          onClick={() => setSyncOpen((v) => !v)}
-          className="absolute top-3 right-3 z-[650] px-3 py-1.5 rounded-lg bg-slate-900/90 border border-white/15 text-white/70 text-xs"
-          title="数据同步组设置"
-        >
-          同步组
-        </button>
+        {/* 球场入口 + 数据同步组入口（右上角；球场放前面，是"去哪看"的第一入口） */}
+        <div className="absolute top-3 right-3 z-[650] flex items-center gap-1.5">
+          <button
+            onClick={openCourses}
+            className="flex items-center gap-1 max-w-[180px] px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-white/15 text-white/80 text-xs"
+            title="选择 / 切换球场"
+          >
+            <Flag className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">{data.courseName || '未命名球场'}</span>
+            <span className="text-white/40 shrink-0">切换</span>
+          </button>
+          <button
+            onClick={() => setSyncOpen((v) => !v)}
+            className="px-3 py-1.5 rounded-lg bg-slate-900/90 border border-white/15 text-white/70 text-xs"
+            title="数据同步组设置"
+          >
+            同步组
+          </button>
+        </div>
         {/* 面板常驻挂载、只切显隐：连接由 config-ui 在挂载时发起，条件渲染会导致「不点开就永不连接」 */}
         <div
           className={`absolute top-14 right-3 z-[650] w-96 max-w-[calc(100%-1.5rem)] rounded-lg bg-slate-900/95 border border-white/15 text-white shadow-lg ${syncOpen ? '' : 'hidden'}`}
@@ -1048,6 +1151,20 @@ export default function GolfApp() {
           />
         )}
       </div>
+
+      {/* 选择球场 */}
+      {coursesOpen && (
+        <CoursePanel
+          data={data}
+          viewCenter={viewCenter}
+          onClose={() => setCoursesOpen(false)}
+          onSwitchCourse={handleSwitchCourse}
+          onCreateCourse={handleCreateCourse}
+          onRenameCourse={handleRenameCourse}
+          onDeleteCourse={handleDeleteCourse}
+          onUseViewCenter={handleUseViewCenter}
+        />
+      )}
 
       {/* 口令弹窗 */}
       {pwdOpen && (

@@ -153,6 +153,8 @@ export interface LayerPrefs {
 
 export interface GolfData {
   courseName: string
+  /** 当前球场的稳定 id（切换球场、并入球场库时用作键；旧数据由 normalizeCourses 补齐） */
+  courseId?: string
   /** 地图中心 [lng, lat]（GCJ-02） */
   center: [number, number]
   zoom: number
@@ -160,6 +162,11 @@ export interface GolfData {
   facilities: FacilityPoint[]
   areas: AreaShape[]
   lines: DistanceLine[]
+  /**
+   * 已保存的其它球场（当前球场不在这里，见 switchToCourse）。
+   * 放在同一个 GolfData 文档里，同步/导入导出沿用既有通道，不需要新库。
+   */
+  courseLibrary?: CourseSnapshot[]
 }
 
 // ───────────────────────────────────────────────────────────
@@ -437,11 +444,155 @@ export function createDefaultGolfData(): GolfData {
 
   return {
     courseName: '我的高尔夫球场',
+    courseId: uid('c'),
     center: DEFAULT_CENTER,
     zoom: DEFAULT_ZOOM,
     holes,
     facilities,
     areas,
     lines: [],
+    courseLibrary: [],
+  }
+}
+
+// ───────────────────────────────────────────────────────────
+// 多球场：当前球场 + 球场库
+//
+// 设计取舍：**当前球场就是 GolfData 的顶层字段**，已保存的其它球场整份放在
+// courseLibrary 里。切换球场 = 当前进库 + 目标出库覆盖顶层。这样渲染、标注、
+// 导航（golfDataToCourse）全部只认顶层字段，一行都不用改，也不会出现
+// 「两个页面各读各的当前球场」。
+// ───────────────────────────────────────────────────────────
+
+/** 已保存球场的整份快照（结构与 GolfData 的要素字段一一对应） */
+export interface CourseSnapshot {
+  id: string
+  name: string
+  center: [number, number]
+  zoom: number
+  holes: Hole[]
+  facilities: FacilityPoint[]
+  areas: AreaShape[]
+  lines: DistanceLine[]
+  /** 进库时间（毫秒），用于列表按"最近更新"排序 */
+  savedAt: number
+}
+
+/** 球场库条目的统计信息（列表展示用，不参与判定） */
+export interface CourseStats {
+  facilities: number
+  areas: number
+  lines: number
+  holes: number
+}
+
+export function courseStats(d: GolfData | CourseSnapshot): CourseStats {
+  return {
+    facilities: d.facilities?.length ?? 0,
+    areas: d.areas?.length ?? 0,
+    lines: d.lines?.length ?? 0,
+    holes: d.holes?.length ?? 0,
+  }
+}
+
+/** 把当前球场抓成快照（id 缺失时补一个，不落库由调用方决定） */
+export function captureCourse(d: GolfData): CourseSnapshot {
+  return {
+    id: d.courseId ?? uid('c'),
+    name: d.courseName?.trim() || '未命名球场',
+    center: d.center,
+    zoom: d.zoom,
+    holes: d.holes ?? [],
+    facilities: d.facilities ?? [],
+    areas: d.areas ?? [],
+    lines: d.lines ?? [],
+    savedAt: Date.now(),
+  }
+}
+
+/** 当前球场并入球场库（同 id 覆盖，其它保持原顺序） */
+export function libraryWithCurrent(d: GolfData): CourseSnapshot[] {
+  const snap = captureCourse(d)
+  const rest = (d.courseLibrary ?? []).filter((c) => c.id !== snap.id)
+  return [snap, ...rest]
+}
+
+/** 新球场空壳：18 洞骨架，无标注。用于「新建球场」后再去标注。 */
+export function createEmptyCourse(
+  name: string,
+  center: [number, number],
+  zoom = DEFAULT_ZOOM,
+  holeCount = 18,
+): GolfData {
+  return {
+    courseName: name.trim() || '未命名球场',
+    courseId: uid('c'),
+    center,
+    zoom,
+    holes: buildHoles(holeCount),
+    facilities: [],
+    areas: [],
+    lines: [],
+    courseLibrary: [],
+  }
+}
+
+/** 切换球场：当前球场进库，目标球场出库并成为顶层 */
+export function switchToCourse(d: GolfData, targetId: string): GolfData {
+  const target = (d.courseLibrary ?? []).find((c) => c.id === targetId)
+  if (!target) return d
+  const library = libraryWithCurrent(d).filter((c) => c.id !== target.id)
+  return {
+    courseName: target.name,
+    courseId: target.id,
+    center: target.center,
+    zoom: target.zoom,
+    holes: target.holes,
+    facilities: target.facilities,
+    areas: target.areas,
+    lines: target.lines,
+    courseLibrary: library,
+  }
+}
+
+/** 新建并切到新球场（当前球场自动进库） */
+export function startNewCourse(
+  d: GolfData,
+  name: string,
+  center: [number, number],
+  zoom = DEFAULT_ZOOM,
+): GolfData {
+  const empty = createEmptyCourse(name, center, zoom)
+  return { ...empty, courseLibrary: libraryWithCurrent(d) }
+}
+
+/** 从球场库删除一个球场（当前球场不可删，由调用方保证） */
+export function removeCourseFromLibrary(d: GolfData, id: string): GolfData {
+  return { ...d, courseLibrary: (d.courseLibrary ?? []).filter((c) => c.id !== id) }
+}
+
+/**
+ * 旧数据迁移与字段兜底：
+ *  - 没有 courseId → 补一个（旧文档 = 一个球场）
+ *  - 没有 courseLibrary → 空数组
+ *  - 库里条目缺要素数组时补空，避免列表/切换时炸
+ */
+export function normalizeCourses(d: GolfData): GolfData {
+  const library = (d.courseLibrary ?? []).map((c) => ({
+    ...c,
+    holes: c.holes ?? [],
+    facilities: c.facilities ?? [],
+    areas: c.areas ?? [],
+    lines: c.lines ?? [],
+    savedAt: c.savedAt ?? 0,
+  }))
+  return {
+    ...d,
+    courseId: d.courseId ?? uid('c'),
+    holes: d.holes ?? [],
+    facilities: d.facilities ?? [],
+    areas: d.areas ?? [],
+    lines: d.lines ?? [],
+    courseLibrary: library,
   }
 }

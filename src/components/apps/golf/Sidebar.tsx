@@ -61,6 +61,8 @@ export interface SidebarProps {
   onPrecache: () => void
   precacheHint: string | null
   onLocate: () => void
+  /** 打开「选择球场」面板（标题处点击） */
+  onOpenCourses: () => void
   gpsActive: boolean
   /** 导航中的目标名称 */
   navigateTargetName: string | null
@@ -143,6 +145,7 @@ export default function Sidebar(props: SidebarProps) {
     onPrecache,
     precacheHint,
     onLocate,
+    onOpenCourses,
     gpsActive,
     navigateTargetName,
     onStopNavigate,
@@ -199,7 +202,20 @@ export default function Sidebar(props: SidebarProps) {
       <div className="px-3 py-3 border-b border-white/10">
         <div className="flex items-start gap-2">
           <div className="flex-1 min-w-0">
-            <h2 className="text-white/90 font-medium truncate">{data.courseName}</h2>
+            <button
+              onClick={onOpenCourses}
+              className="w-full text-left group"
+              title="选择 / 切换球场"
+            >
+              <div className="flex items-center gap-1">
+                <h2 className="text-white/90 font-medium truncate">{data.courseName}</h2>
+                <ChevronDown className="w-4 h-4 text-white/40 shrink-0 group-hover:text-white/70" />
+              </div>
+              <div className="text-[11px] text-white/35 mt-0.5">
+                点击切换球场
+                {(data.courseLibrary?.length ?? 0) > 0 ? `（已存 ${data.courseLibrary?.length} 个）` : ''}
+              </div>
+            </button>
             <div className="flex items-center gap-1.5 mt-1 text-xs">
               {online ? (
                 <>

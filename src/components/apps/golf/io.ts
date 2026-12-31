@@ -262,6 +262,8 @@ function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
 export function applyImport(base: GolfData, incoming: Partial<GolfData>, mode: ImportMode): GolfData {
   if (mode === 'replace') {
     return {
+      // 覆盖的是「当前球场的标注内容」，不换当前球场的身份，否则球场库里会对不上
+      courseId: base.courseId,
       courseName: incoming.courseName ?? base.courseName,
       center: incoming.center ?? base.center,
       zoom: incoming.zoom ?? base.zoom,
@@ -269,6 +271,7 @@ export function applyImport(base: GolfData, incoming: Partial<GolfData>, mode: I
       facilities: incoming.facilities ?? [],
       areas: incoming.areas ?? [],
       lines: incoming.lines ?? [],
+      courseLibrary: base.courseLibrary,
     }
   }
 
