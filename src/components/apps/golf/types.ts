@@ -383,6 +383,18 @@ export const BASEMAP_PROVIDERS: BasemapProvider[] = [
     maxZoom: 19,
     attribution: '© OpenStreetMap contributors',
   },
+  {
+    id: 'hk-landsd',
+    label: '港府高清（香港）',
+    // 香港地政总署 MapAPI 数码正射影像：EPSG:3857、免 Key，最高 z20
+    // 实测地面分辨率 0.14 m/px（z20），约为高德卫星 z18（0.55 m/px）的 4 倍
+    // 注意：只覆盖香港范围；瓦片偶有缺洞，缺洞处为空白
+    url: 'https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png',
+    subdomains: '',
+    crs: 'wgs84',
+    maxZoom: 20,
+    attribution: '© 香港地政总署',
+  },
 ]
 
 export function getBasemap(id: string): BasemapProvider {

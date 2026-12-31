@@ -266,6 +266,11 @@ export default function MapCanvas(props: MapCanvasProps) {
     }).addTo(map)
     prevCrsRef.current = p.crs
 
+    // 地图级 zoom 上限必须跟随 provider：港府影像有真 z20，高德只到 z18。
+    // 不跟着改，切到高清图后放大按钮仍停在上一个源的上限，看起来"换了个源还是糊"。
+    map.setMaxZoom(p.maxZoom)
+    if (map.getZoom() > p.maxZoom) map.setZoom(p.maxZoom, { animate: false })
+
     // 瓦片失败不做自动重绘：Leaflet 的淡入动画会被中途 redraw 打断，表现为整幅底图停在
     // opacity:0 的灰底上（实测过，比偶发残留一块旧瓦片严重得多）。保留默认行为。
 
