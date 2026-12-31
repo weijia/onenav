@@ -667,6 +667,19 @@ export function removeCourseFromLibrary(d: GolfData, id: string): GolfData {
 }
 
 /**
+ * 是否需要跑 normalizeCourses。
+ *
+ * 除了「没有 courseId / courseLibrary」这种一次性补字段，还要覆盖**已有 courseId 但
+ * areas 里仍留着旧 type='site' 边界面**的文档：那是取景框迁移的唯一入口，漏掉就永远
+ * 迁不过去（曾经因为只在缺 id 时才跑，线上 162 面一直带着 2 个 site 面，bounds 始终为空）。
+ */
+export function needsNormalize(d: GolfData): boolean {
+  if (!d.courseId || !d.courseLibrary) return true
+  const hasLegacySite = (areas?: AreaShape[]) => (areas ?? []).some((a) => (a.type as string) === 'site')
+  return hasLegacySite(d.areas) || (d.courseLibrary ?? []).some((c) => hasLegacySite(c.areas))
+}
+
+/**
  * 旧数据迁移与字段兜底：
  *  - 没有 courseId → 补一个（旧文档 = 一个球场）
  *  - 没有 courseLibrary → 空数组

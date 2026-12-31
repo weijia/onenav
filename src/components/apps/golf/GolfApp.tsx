@@ -24,6 +24,7 @@ import {
   facilityTitle,
   getBasemap,
   normalizeCourses,
+  needsNormalize,
   removeCourseFromLibrary,
   startNewCourse,
   switchToCourse,
@@ -217,14 +218,15 @@ export default function GolfApp() {
   const commit = useCallback((next: GolfData) => { void save(next) }, [save])
 
   /**
-   * 旧数据迁移：老文档没有 courseId / courseLibrary，开页补一次（只补一次，不反复写库）。
-   * 补完当前球场就成了一本"只有一页"的球场书，之后新建/切换球场才有稳定的键。
+   * 旧数据迁移：缺 courseId / courseLibrary 的补一次，**以及 areas 里还留着旧 type='site'
+   * 边界面的**（那是取景框迁移的唯一入口，只补字段的话线上老数据永远迁不过来）。
+   * 迁移完再跑就是空转，所以只跑一次。
    */
   const normalizedRef = useRef(false)
   useEffect(() => {
     if (loading || normalizedRef.current) return
     normalizedRef.current = true
-    if (!data.courseId || !data.courseLibrary) commit(normalizeCourses(data))
+    if (needsNormalize(data)) commit(normalizeCourses(data))
   }, [loading, data, commit])
 
   const patchFacility = useCallback(

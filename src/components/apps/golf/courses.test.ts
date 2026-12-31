@@ -4,10 +4,12 @@ import {
   courseStats,
   createDefaultGolfData,
   libraryWithCurrent,
+  needsNormalize,
   normalizeCourses,
   removeCourseFromLibrary,
   startNewCourse,
   switchToCourse,
+  type AreaShape,
   type GolfData,
 } from './types'
 
@@ -175,5 +177,44 @@ describe('旧数据迁移', () => {
     expect(d.areas).toHaveLength(1)
     // 库里存的快照也要迁移，否则切换球场后边界又丢了
     expect(d.bounds?.name).toContain('取景框')
+  })
+
+  it('needsNormalize 认得出「有 courseId 但仍留着 site 面」的老文档', () => {
+    const ring: [number, number][] = [
+      [114.12, 22.489],
+      [114.122, 22.489],
+      [114.122, 22.491],
+      [114.12, 22.491],
+    ]
+    const base = normalizeCourses(createDefaultGolfData())
+    // 迁干净后不该反复写库（否则开页就多一次保存 + 一次同步）
+    expect(needsNormalize(base)).toBe(false)
+    // 只差 site 面这一条：courseId / courseLibrary 都在，也必须判成「需要迁移」
+    const withSite = {
+      ...base,
+      areas: [
+        ...base.areas,
+        { id: 'a_site', type: 'site' as unknown as AreaShape['type'], kind: 'polygon' as const, path: ring },
+      ],
+    }
+    expect(needsNormalize(withSite)).toBe(true)
+    // 库内快照里的 site 同样要触发（切换球场时才会走到那一条）
+    const libSite = {
+      ...base,
+      courseLibrary: [
+        {
+          id: 'c_x',
+          name: 'X 场',
+          center: [114.12, 22.49] as [number, number],
+          zoom: 17,
+          holes: [],
+          facilities: [],
+          areas: [{ id: 'a_site', type: 'site' as unknown as AreaShape['type'], kind: 'polygon' as const, path: ring }],
+          lines: [],
+          savedAt: 0,
+        },
+      ],
+    }
+    expect(needsNormalize(libSite as never)).toBe(true)
   })
 })
