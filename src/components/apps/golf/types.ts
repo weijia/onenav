@@ -77,6 +77,7 @@ export interface FacilityPoint {
 // ───────────────────────────────────────────────────────────
 
 export type AreaType =
+  | 'site' // 场地边界（面）—— 球包车「可活动范围」的外轮廓，自动可行区以它为基准
   | 'water' // 水域
   | 'bunker' // 沙坑群
   | 'green' // 果岭（面）—— 球包车禁入
@@ -155,6 +156,11 @@ export interface LayerPrefs {
   showForbidden: boolean
   /** 可通行区总开关（语义维度，默认开） */
   showDrivable: boolean
+  /**
+   * 「自动可行区」派生图层开关（默认开）：
+   * 可行区 = 场地边界 − 所有禁入区，不需要再逐段描球车道。
+   */
+  showAutoDrivable?: boolean
 }
 
 // ───────────────────────────────────────────────────────────
@@ -264,6 +270,9 @@ export interface AreaTypeMeta {
 }
 
 export const AREA_TYPES: Record<AreaType, AreaTypeMeta> = {
+  // 场地边界不参与通行判定（它只是「可活动范围」的外轮廓），
+  // 真正决定能不能开的是「自动可行区 = 场地 − 禁入区」这条派生图层。
+  site: { label: '场地边界', color: '#0d9488', fillColor: '#14b8a6', fillOpacity: 0.05, dashArray: '12 6', access: 'neutral' },
   water: { label: '水域', color: '#1d4ed8', fillColor: '#3b82f6', fillOpacity: 0.35, access: 'forbidden' },
   bunker: { label: '沙坑群', color: '#ca8a04', fillColor: '#facc15', fillOpacity: 0.45, access: 'forbidden' },
   green: { label: '果岭', color: '#15803d', fillColor: '#22c55e', fillOpacity: 0.3, access: 'forbidden' },

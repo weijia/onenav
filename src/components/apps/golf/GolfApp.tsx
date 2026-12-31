@@ -35,6 +35,7 @@ import {
   type LayerPrefs,
 } from './types'
 import { distanceMeters, formatDistance, wgs84ToGcj02, type DistanceUnit } from './geo'
+import { computeAutoDrivable } from './drivable'
 import MapCanvas, { type DrawMode, type SelectedRef } from './MapCanvas'
 import Sidebar, { type ViewMode } from './Sidebar'
 import FeatureCard from './FeatureCard'
@@ -75,6 +76,8 @@ function defaultPrefs(holeCount: number): LayerPrefs {
     // 两个通行语义总开关默认都开：打开先看到全部标注，再按需只留禁入或只留可通行
     showForbidden: true,
     showDrivable: true,
+    // 「圈禁区、剩下的是可行区」这条路线默认打开：打开就能看到可行区随禁区一起收缩
+    showAutoDrivable: true,
   }
 }
 
@@ -774,6 +777,13 @@ export default function GolfApp() {
   const selectedArea = selected?.kind === 'area' ? data.areas.find((a) => a.id === selected.id) : undefined
   const selectedLine = selected?.kind === 'line' ? data.lines.find((l) => l.id === selected.id) : undefined
 
+  /**
+   * 自动可行区（场地边界 − 禁入区）。
+   * 每次区域几何变化都重算一次：圈完一块禁区，可行区立刻跟着收缩，
+   * 不用等保存、也不用切页面。侧栏与地图读的是同一份结果，口径不会分叉。
+   */
+  const autoDrivable = useMemo(() => computeAutoDrivable(data.areas), [data.areas])
+
   const sidebarProps = {
     data,
     online,
@@ -788,6 +798,7 @@ export default function GolfApp() {
     onActiveHoleChange: setActiveHole,
     layerPrefs,
     onLayerChange: (patch: Partial<LayerPrefs>) => setLayerPrefs((p) => ({ ...p, ...patch })),
+    autoDrivable,
     manageMode,
     onToggleManage: requestManage,
     selected,
@@ -882,6 +893,7 @@ export default function GolfApp() {
           visibleAreaTypes={visibleAreaTypes}
           showForbidden={layerPrefs.showForbidden !== false}
           showDrivable={layerPrefs.showDrivable !== false}
+          showAutoDrivable={layerPrefs.showAutoDrivable !== false}
           showLines={layerPrefs.showDistanceLines}
           manageMode={manageMode}
           unit={unit}

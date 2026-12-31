@@ -54,6 +54,12 @@ export interface SidebarProps {
   onActiveHoleChange: (n: number | null) => void
   layerPrefs: LayerPrefs
   onLayerChange: (patch: Partial<LayerPrefs>) => void
+  /**
+   * 自动可行区（= 场地边界 − 禁入区）的即时结果。
+   * 侧栏只做展示与开关，几何由 GolfApp 用 computeAutoDrivable 算好后传进来，
+   * 保证「地图上画的那片青色」和「侧栏写的面积」是同一份结果。
+   */
+  autoDrivable?: { siteCount: number; forbiddenCount: number; areaM2: number }
   manageMode: boolean
   onToggleManage: () => void
   selected: SelectedRef | null
@@ -142,6 +148,7 @@ export default function Sidebar(props: SidebarProps) {
     onActiveHoleChange,
     layerPrefs,
     onLayerChange,
+    autoDrivable,
     manageMode,
     onToggleManage,
     selected,
@@ -465,6 +472,31 @@ export default function Sidebar(props: SidebarProps) {
             />
             <p className="text-[11px] text-white/35 leading-4 pt-0.5">
               关掉某一项只会隐藏该语义的区域，下方「区域类型」的逐个勾选仍然生效。
+            </p>
+          </div>
+
+          {/* 自动可行区：圈禁区反推可行驶面（不再逐段描球车道） */}
+          <div className="pt-1">
+            <p className="text-xs text-white/40 mb-1">自动可行区（禁区反推）</p>
+            <CheckRow
+              label="绿 = 可行驶（场内减去禁区）"
+              color="#22d3ee"
+              checked={layerPrefs.showAutoDrivable !== false}
+              onChange={(v) => onLayerChange({ showAutoDrivable: v })}
+            />
+            {autoDrivable && autoDrivable.siteCount > 0 ? (
+              <p className="text-[11px] text-white/35 leading-4 pt-0.5">
+                场地边界 {autoDrivable.siteCount} 块 − 禁入面 {autoDrivable.forbiddenCount} 块 ≈{' '}
+                {(autoDrivable.areaM2 / 10000).toFixed(2)} 万 m²
+              </p>
+            ) : (
+              <p className="text-[11px] text-amber-300/80 leading-4 pt-0.5">
+                还没有「场地边界」面：先用区域类型里的「场地边界」沿球道外围画一圈，再圈禁区（果岭 / 沙坑 / 水域 /
+                林地 / 界外），剩余部分自动成为可行区。
+              </p>
+            )}
+            <p className="text-[11px] text-white/35 leading-4 pt-0.5">
+              禁区宁可圈大一点：多圈只会让可行区变小（保守），漏圈才会把车带进沙坑水塘。
             </p>
           </div>
 

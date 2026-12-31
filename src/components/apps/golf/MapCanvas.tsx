@@ -27,6 +27,7 @@ import {
   getBasemap,
   type GolfData,
 } from './types'
+import { computeAutoDrivable } from './drivable'
 import {
   bandPolygon,
   distanceMeters,
@@ -56,6 +57,11 @@ export interface MapCanvasProps {
   showForbidden: boolean
   /** 可通行区总开关（语义维度） */
   showDrivable: boolean
+  /**
+   * 自动可行区（= 场地边界 − 禁入区）图层开关。
+   * 这是「圈禁区、剩下的就是可行区」这条路线的渲染结果，不是手工描出来的面。
+   */
+  showAutoDrivable?: boolean
   /** 码数线总开关 */
   showLines: boolean
   manageMode: boolean
@@ -393,6 +399,29 @@ export default function MapCanvas(props: MapCanvasProps) {
         poly.addTo(group)
       }
     }
+
+    // 3.4 自动可行区（= 场地边界 − 禁入区）
+    //
+    // 「圈禁区、剩下的就是可行区」这条路线的落地面：不做任何手工描车道，
+    // 直接把场地边界减去所有 forbidden 面，把结果（外环 + 洞）画成一层青色的面。
+    // 洞的位置露出底图，等于「这里车进不去」；剩下的青色就是球包车能开的地方。
+    if (handlersRef.current.showAutoDrivable !== false) {
+      const { parts } = computeAutoDrivable(data.areas)
+      for (const poly of parts) {
+        const latlngs = poly.map((ring) => ring.map(([lng2, lat2]) => ll(lng2, lat2)))
+        if (latlngs.length === 0 || latlngs[0].length < 3) continue
+        L.polygon(latlngs, {
+          color: '#22d3ee',
+          fillColor: '#06b6d4',
+          fillOpacity: 0.16,
+          weight: 1,
+          opacity: 0.7,
+          dashArray: '10 6',
+          interactive: false, // 只做显示层，点击穿透到下面的禁区/球道
+        }).addTo(group)
+      }
+    }
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     props.data.facilities,
