@@ -395,6 +395,17 @@ export const BASEMAP_PROVIDERS: BasemapProvider[] = [
     maxZoom: 20,
     attribution: '© 香港地政总署',
   },
+  {
+    id: 'esri-satellite',
+    label: 'Esri 卫星（对照）',
+    // Esri World Imagery：全球覆盖、免 Key，图源年代常比高德新
+    // maxZoom 只给 18：实测 z19 是把 z18 放大（相关系数 0.98+），放开只会产生"更清楚"的错觉
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    subdomains: '',
+    crs: 'wgs84',
+    maxZoom: 18,
+    attribution: '© Esri, Maxar, Earthstar Geographics',
+  },
 ]
 
 export function getBasemap(id: string): BasemapProvider {
