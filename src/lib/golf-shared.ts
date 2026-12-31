@@ -13,7 +13,7 @@ import { loadGolfData, migrateLegacyGolfData, saveGolfData } from '@/lib/golf-db
 import { scheduleGolfSync } from '@/lib/golf-sync'
 import type { GolfData } from '@/components/apps/golf/types'
 import { createDefaultGolfData } from '@/components/apps/golf/types'
-import { gcj02ToWgs84 } from '@/components/apps/golf/geo'
+import { bandPolygon, gcj02ToWgs84 } from '@/components/apps/golf/geo'
 
 /** 两个页面共用的 appId —— 与 config-ui 的 appId 一致，不要改 */
 export const GOLF_APP_ID = 'golf'
@@ -183,9 +183,11 @@ export function golfDataToCourse(data: GolfData): any {
       if (!type) continue
       const path = area.kind === 'polygon' && area.path && area.path.length >= 3
         ? area.path
-        : area.kind === 'circle' && area.center && area.radius
-          ? circleToPolygon(area.center, area.radius)
-          : null
+        : area.kind === 'band' && area.path && area.path.length >= 2
+          ? bandPolygon(area.path, area.width ?? 3)
+          : area.kind === 'circle' && area.center && area.radius
+            ? circleToPolygon(area.center, area.radius)
+            : null
       if (!path) continue
       const navPath = toNavPath(path)
       allPoints.push(...navPath)

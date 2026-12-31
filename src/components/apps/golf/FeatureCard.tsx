@@ -103,7 +103,9 @@ export default function FeatureCard(props: FeatureCardProps) {
             {kind === 'facility'
               ? FACILITY_TYPES[facility!.type]?.label
               : kind === 'area'
-                ? `${AREA_TYPES[area!.type].label} · ${area!.kind === 'circle' ? '圆形' : '多边形'}`
+                ? `${AREA_TYPES[area!.type].label} · ${
+                    area!.kind === 'circle' ? '圆形' : area!.kind === 'band' ? '等宽带' : '多边形'
+                  }`
                 : '码数线'}
             {facility?.hole !== undefined && ` · 第 ${facility.hole} 洞`}
             {area?.hole !== undefined && ` · 第 ${area.hole} 洞`}
@@ -128,6 +130,11 @@ export default function FeatureCard(props: FeatureCardProps) {
       {area?.kind === 'circle' && area.radius !== undefined && (
         <div className="mb-2 px-2 py-1.5 rounded-lg bg-white/10 text-xs text-white/60">
           半径：{formatDistance(area.radius, unit)}
+        </div>
+      )}
+      {area?.kind === 'band' && (
+        <div className="mb-2 px-2 py-1.5 rounded-lg bg-white/10 text-xs text-white/60">
+          等宽带：中心线 {area.path?.length ?? 0} 个点 / 宽 {area.width ?? 3} 米
         </div>
       )}
 
@@ -282,8 +289,29 @@ export default function FeatureCard(props: FeatureCardProps) {
                   onChange={(e) => onPatchArea(area.id, { note: e.target.value })}
                 />
               </Field>
+              {area.kind === 'band' && (
+                <Field label="带宽（米）">
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    step={0.5}
+                    className={inputCls}
+                    value={area.width ?? 3}
+                    onChange={(e) => {
+                      const v = Number(e.target.value)
+                      onPatchArea(area.id, { width: v > 0 ? v : 3 })
+                    }}
+                  />
+                </Field>
+              )}
               {area.kind === 'polygon' && (
                 <p className="text-[11px] text-white/35">拖拽地图上的白色圆点可调整形状顶点</p>
+              )}
+              {area.kind === 'band' && (
+                <p className="text-[11px] text-white/35">
+                  拖拽地图上的白色圆点可调整中心线走向；带宽是确切米数，改它不影响中心线
+                </p>
               )}
               {area.kind === 'circle' && (
                 <p className="text-[11px] text-white/35">

@@ -28,6 +28,7 @@ import {
   type GolfData,
 } from './types'
 import {
+  bandPolygon,
   distanceMeters,
   formatDistance,
   gcj02ToWgs84,
@@ -35,7 +36,7 @@ import {
   type DistanceUnit,
 } from './geo'
 
-export type DrawMode = 'none' | 'marker' | 'polygon' | 'circle' | 'measure'
+export type DrawMode = 'none' | 'marker' | 'polygon' | 'circle' | 'band' | 'measure'
 
 export interface SelectedRef {
   kind: 'facility' | 'area' | 'line'
@@ -63,6 +64,8 @@ export interface MapCanvasProps {
   drawMode: DrawMode
   /** 绘制中的临时顶点（多边形顶点 / 测距端点），存储坐标 */
   tempPoints: [number, number][]
+  /** 等宽带（中心线）绘制时用的带宽，单位米；实时预览也用它 */
+  bandWidth?: number
   selected: SelectedRef | null
   userLocation: { lng: number; lat: number; accuracy: number } | null
   /** 飞行目标；key 变化即触发一次飞行 */
@@ -339,6 +342,19 @@ export default function MapCanvas(props: MapCanvasProps) {
       let layer: L.Path
       if (a.kind === 'circle' && a.center && a.radius) {
         layer = L.circle(ll(a.center[0], a.center[1]), { ...style, radius: a.radius })
+      } else if (a.kind === 'band' && a.path && a.path.length >= 2) {
+        // 等宽带：中心线 + 宽度 → 面。宽度是确切米数，不靠顶点间距估。
+        const ring = bandPolygon(a.path, a.width ?? 3)
+        if (ring.length < 3) continue
+        layer = L.polygon(
+          ring.map(([lng2, lat2]) => ll(lng2, lat2)),
+          style,
+        )
+        // 中心线本身也画一条细虚线：方便看清带的走向、也便于后续改宽度时对位
+        L.polyline(
+          a.path.map(([lng2, lat2]) => ll(lng2, lat2)),
+          { color: meta.color, weight: 1, opacity: 0.55, dashArray: '2 6', interactive: false },
+        ).addTo(group)
       } else if (a.kind === 'polygon' && a.path && a.path.length >= 2) {
         layer = L.polygon(
           a.path.map(([lng2, lat2]) => ll(lng2, lat2)),
@@ -425,12 +441,22 @@ export default function MapCanvas(props: MapCanvasProps) {
       }
     })
 
-    if (mode === 'polygon') {
+    if (mode === 'polygon' || mode === 'band') {
       // 多边形：连线 + 回到起点的闭合虚线
       if (latlngs.length >= 2) {
         L.polyline(latlngs, { color: '#f97316', weight: 2, dashArray: '5 5' }).addTo(group)
       }
-      if (latlngs.length >= 3) {
+      // 等宽带：一边连线一边实时显示「如果现在完成，会生成多宽的面」
+      if (mode === 'band' && latlngs.length >= 2) {
+        const ring = bandPolygon(pts, handlersRef.current.bandWidth ?? 3)
+        if (ring.length >= 3) {
+          L.polygon(
+            ring.map(([lng2, lat2]) => ll(lng2, lat2)),
+            { color: '#f97316', weight: 1, fillOpacity: 0.25 },
+          ).addTo(group)
+        }
+      }
+      if (mode === 'polygon' && latlngs.length >= 3) {
         L.polygon(latlngs, { color: '#f97316', weight: 1, fillOpacity: 0.12 }).addTo(group)
       }
     } else if (mode === 'measure' && latlngs.length >= 2) {
@@ -450,7 +476,7 @@ export default function MapCanvas(props: MapCanvasProps) {
       }).addTo(group)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tempSig, props.drawMode, props.unit, props.basemapId])
+  }, [tempSig, props.drawMode, props.unit, props.basemapId, props.bandWidth])
 
   // ── 5. 选中区域的顶点编辑手柄（仅管理模式）────────────
   useEffect(() => {
@@ -464,8 +490,8 @@ export default function MapCanvas(props: MapCanvasProps) {
     const meta = AREA_TYPES[area.type]
     const handleColor = meta?.color ?? '#2563eb'
 
-    if (area.kind === 'polygon' && area.path) {
-      // 每个顶点一个可拖拽手柄
+    if ((area.kind === 'polygon' || area.kind === 'band') && area.path) {
+      // 多边形：每个顶点一个手柄；等宽带：手柄挂在中心线上（拖动即调整走向）
       area.path.forEach(([lng2, lat2], index) => {
         const h = L.marker(ll(lng2, lat2), {
           icon: L.divIcon({
@@ -565,6 +591,14 @@ export default function MapCanvas(props: MapCanvasProps) {
       // 同上：选中高亮独立于「区域类型 / 洞号」筛选，保证任何时候选中都有青色描边可见。
       if (a.kind === 'circle' && a.center && a.radius) {
         L.circle(ll(a.center[0], a.center[1]), { ...highlight, radius: a.radius }).addTo(group)
+      } else if (a.kind === 'band' && a.path && a.path.length >= 2) {
+        const ring = bandPolygon(a.path, a.width ?? 3)
+        if (ring.length >= 3) {
+          L.polygon(
+            ring.map(([lng2, lat2]) => ll(lng2, lat2)),
+            highlight,
+          ).addTo(group)
+        }
       } else if (a.kind === 'polygon' && a.path && a.path.length >= 2) {
         L.polygon(
           a.path.map(([lng2, lat2]) => ll(lng2, lat2)),

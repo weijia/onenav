@@ -104,13 +104,18 @@ export interface AreaShape {
   type: AreaType
   name?: string
   note?: string
-  kind: 'polygon' | 'circle'
-  /** 多边形顶点（GCJ-02，[lng, lat]） */
+  kind: 'polygon' | 'circle' | 'band'
+  /** 多边形顶点（GCJ-02，[lng, lat]）；kind='band' 时这里是中心线 */
   path?: [number, number][]
   /** 圆形中心（GCJ-02） */
   center?: [number, number]
   /** 圆形半径（米） */
   radius?: number
+  /**
+   * kind='band' 的带宽（米）。中心线 + 宽度自动生成面，
+   * 宽度是确切数值（默认 3 米，常见球车道 2.5~3.5 米），不再靠手点两排顶点估宽度。
+   */
+  width?: number
   /**
    * 单个区域的显示开关（只影响渲染，不动几何、不影响导航与导出）。
    * 数据来自旧文档时该字段为 undefined，语义等同「显示」。

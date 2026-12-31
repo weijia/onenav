@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
-import { Check, Circle, Flag, Locate, Menu, Plus, Ruler, Search, Square, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Check, Circle, Flag, Locate, Menu, Plus, Route, Ruler, Search, Square, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { useSharedGolfData } from '@/lib/golf-shared'
 import GolfSyncPanel from '@/components/apps/golf-nav/GolfSyncPanel'
 import {
@@ -106,6 +106,8 @@ export default function GolfApp() {
   const [newFacilityType, setNewFacilityType] = useState<FacilityPoint['type']>('tee')
   const [newFacilitySubtype, setNewFacilitySubtype] = useState<string>('white')
   const [newAreaType, setNewAreaType] = useState<AreaShape['type']>('water')
+  /** 等宽带（中心线）绘制时的带宽，米；默认 3 米贴合真实球车道宽度 */
+  const [newBandWidth, setNewBandWidth] = useState<number>(3)
   const [tempPoints, setTempPoints] = useState<[number, number][]>([])
 
   const [selected, setSelected] = useState<SelectedRef | null>(null)
@@ -279,6 +281,11 @@ export default function GolfApp() {
         return
       }
 
+      if (drawMode === 'band' && manageMode) {
+        setTempPoints((pts) => [...pts, [lng, lat]])
+        return
+      }
+
       if (drawMode === 'circle' && manageMode) {
         // 点一下即为圆心，默认半径 50 米，之后可拖边缘手柄调整
         const a: AreaShape = {
@@ -324,6 +331,26 @@ export default function GolfApp() {
     setTempPoints([])
     setSelected({ kind: 'area', id: a.id })
   }, [tempPoints, activeHole, newAreaType, data, commit])
+
+  /** 结束等宽带（中心线）绘制：中心线 + 宽度 → 面 */
+  const finishBand = useCallback(() => {
+    if (tempPoints.length < 2) {
+      setTempPoints([])
+      return
+    }
+    const a: AreaShape = {
+      id: uid('a'),
+      hole: activeHole ?? undefined,
+      type: newAreaType,
+      kind: 'band',
+      path: tempPoints,
+      width: newBandWidth > 0 ? newBandWidth : 3,
+      name: '',
+    }
+    commit({ ...data, areas: [...data.areas, a] })
+    setTempPoints([])
+    setSelected({ kind: 'area', id: a.id })
+  }, [tempPoints, activeHole, newAreaType, newBandWidth, data, commit])
 
   /** 把当前测量线保存为码数线 */
   const saveMeasureAsLine = useCallback(() => {
@@ -774,7 +801,7 @@ export default function GolfApp() {
         const a = data.areas.find((x) => x.id === sel.id)
         if (a?.kind === 'circle' && a.center) {
           flyToTarget(a.center[0], a.center[1])
-        } else if (a?.kind === 'polygon' && a.path && a.path.length > 0) {
+        } else if ((a?.kind === 'polygon' || a?.kind === 'band') && a.path && a.path.length > 0) {
           const lng = a.path.reduce((sum, p) => sum + p[0], 0) / a.path.length
           const lat = a.path.reduce((sum, p) => sum + p[1], 0) / a.path.length
           flyToTarget(lng, lat)
@@ -860,6 +887,7 @@ export default function GolfApp() {
           unit={unit}
           drawMode={drawMode}
           tempPoints={tempPoints}
+          bandWidth={newBandWidth}
           selected={selected}
           userLocation={userLocation}
           flyTo={flyTo}
@@ -1071,6 +1099,32 @@ export default function GolfApp() {
                 >
                   <Circle className="w-3.5 h-3.5" /> 画圆
                 </button>
+                {/* 等宽带：只描一条中心线 + 给宽度，面向球车道这类窄长可行驶面 */}
+                <button
+                  onClick={() => {
+                    setDrawMode(drawMode === 'band' ? 'none' : 'band')
+                    setTempPoints([])
+                  }}
+                  className={`flex items-center gap-1 px-2 py-1.5 rounded text-xs ${
+                    drawMode === 'band' ? 'bg-blue-500 text-white' : 'bg-white/10 text-white/70'
+                  }`}
+                  title="沿路面中心点几个点，生成固定宽度的面（比手点两排顶点准）"
+                >
+                  <Route className="w-3.5 h-3.5" /> 画中心线
+                </button>
+                <label className="flex items-center gap-1 px-1 text-[11px] text-white/60">
+                  带宽
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    step={0.5}
+                    value={newBandWidth}
+                    onChange={(e) => setNewBandWidth(Number(e.target.value))}
+                    className="w-12 px-1 py-0.5 rounded bg-white/10 text-white text-xs outline-none"
+                  />
+                  米
+                </label>
               </div>
             </>
           )}
@@ -1098,6 +1152,25 @@ export default function GolfApp() {
                 className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs bg-emerald-500/85 text-white disabled:opacity-40"
               >
                 <Check className="w-3.5 h-3.5" /> 完成({tempPoints.length})
+              </button>
+              <button
+                onClick={() => setTempPoints([])}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs bg-slate-900/90 text-white/70 border border-white/15"
+              >
+                <X className="w-3.5 h-3.5" /> 清除
+              </button>
+            </div>
+          )}
+
+          {/* 等宽带（中心线）进行中：完成 / 清除 */}
+          {drawMode === 'band' && tempPoints.length > 0 && (
+            <div className="flex gap-1">
+              <button
+                onClick={finishBand}
+                disabled={tempPoints.length < 2}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs bg-emerald-500/85 text-white disabled:opacity-40"
+              >
+                <Check className="w-3.5 h-3.5" /> 生成面({tempPoints.length}点 / {newBandWidth}米宽)
               </button>
               <button
                 onClick={() => setTempPoints([])}

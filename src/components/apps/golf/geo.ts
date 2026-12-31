@@ -57,6 +57,80 @@ export function polylineLengthMeters(path: [number, number][]): number {
   return total
 }
 
+/**
+ * 把「中心线 + 宽度」转成一个面（等宽带），用于球车道这类窄长可行驶区。
+ *
+ * 为什么需要它：手工沿路两侧各点一排顶点画出来的带子，宽度完全靠手感，
+ * 实测会被画成 8.8 米宽（真实车道 2.5~3.5 米），两侧多出来的部分压到草皮上。
+ * 改成只描一条中心线、宽度由参数给定，宽度就有确切含义、也不会随缩放漂。
+ *
+ * 算法：以中心线中点为切点做局部等距投影 → 每个顶点取相邻两段的角平分法线
+ * （尖角处限制斜接长度，避免锐角爆出长毛刺）→ 左右两条偏移线首尾平封口成环。
+ * 局部投影在几百米尺度上的误差 < 1 米，远小于球场标注精度需求。
+ */
+export function bandPolygon(path: [number, number][], widthMeters: number): [number, number][] {
+  const pts = path.filter(
+    (p): p is [number, number] =>
+      Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]),
+  )
+  if (pts.length < 2) return []
+  const half = Math.max(0.2, widthMeters) / 2
+  const mid = pts[Math.floor(pts.length / 2)]
+  const cosLat = Math.cos(toRad(mid[1]))
+  const mPerDegLat = 110574
+  const mPerDegLng = 111320 * cosLat
+  // 以中点为原点的局部米制坐标
+  const toXY = (p: [number, number]): [number, number] => [
+    (p[0] - mid[0]) * mPerDegLng,
+    (p[1] - mid[1]) * mPerDegLat,
+  ]
+  const toLngLat = (x: number, y: number): [number, number] => [
+    mid[0] + x / mPerDegLng,
+    mid[1] + y / mPerDegLat,
+  ]
+
+  const xy = pts.map(toXY)
+  const norm = (v: [number, number]): [number, number] => {
+    const len = Math.hypot(v[0], v[1]) || 1
+    return [v[0] / len, v[1] / len]
+  }
+
+  const left: [number, number][] = []
+  const right: [number, number][] = []
+  for (let i = 0; i < xy.length; i++) {
+    const prev = xy[Math.max(0, i - 1)]
+    const next = xy[Math.min(xy.length - 1, i + 1)]
+    const seg = norm([next[0] - prev[0], next[1] - prev[1]])
+    // 左手法线
+    let nx = -seg[1]
+    let ny = seg[0]
+    // 端点用相邻单段方向，避免首尾法线退化
+    if (i === 0 || i === xy.length - 1) {
+      const a = i === 0 ? xy[0] : xy[xy.length - 2]
+      const b = i === 0 ? xy[1] : xy[xy.length - 1]
+      const s = norm([b[0] - a[0], b[1] - a[1]])
+      nx = -s[1]
+      ny = s[0]
+    }
+    // 斜接补偿：相邻两段夹角越大，法线需要拉长的倍数越大（限制在 2 倍以内）
+    let scale = 1
+    if (i > 0 && i < xy.length - 1) {
+      const s1 = norm([xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]])
+      const s2 = norm([xy[i + 1][0] - xy[i][0], xy[i + 1][1] - xy[i][1]])
+      const dot = Math.max(-1, Math.min(1, s1[0] * s2[0] + s1[1] * s2[1]))
+      const turn = Math.acos(dot) / 2
+      scale = Math.min(2, 1 / Math.max(0.5, Math.cos(turn)))
+    }
+    left.push([xy[i][0] + nx * half * scale, xy[i][1] + ny * half * scale])
+    right.push([xy[i][0] - nx * half * scale, xy[i][1] - ny * half * scale])
+  }
+
+  // 左去 + 右回，闭合成一个环；首尾平封口（不加圆头，避免车道两端伸出到水面/沙坑里）
+  const ring = [...left, ...right.slice().reverse()]
+  return ring.map(([x, y]) => toLngLat(x, y))
+}
+
+
 // ───────────────────────────────────────────────────────────
 // GCJ-02 ↔ WGS-84 互转
 //

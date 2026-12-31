@@ -18,7 +18,7 @@ import {
   type FacilityPoint,
   type GolfData,
 } from './types'
-import { tilesInBounds } from './geo'
+import { bandPolygon, tilesInBounds } from './geo'
 
 /** 瓦片缓存名（Service Worker 与页面共用，见 src/sw.ts） */
 export const TILE_CACHE = 'golf-tiles-v1'
@@ -54,7 +54,29 @@ export function toGeoJSON(data: GolfData): { type: 'FeatureCollection'; features
   }
 
   for (const a of data.areas) {
-    if (a.kind === 'polygon' && a.path) {
+    if (a.kind === 'band' && a.path && a.path.length >= 2) {
+      // 等宽带导出成「面」：几何由中心线 + 带宽算出来，导出后任何 GIS 打开都按面处理；
+      // 中心线与宽度同时写进 properties，重新导入时仍可继续调宽度。
+      const ring = bandPolygon(a.path, a.width ?? 3)
+      if (ring.length >= 3) {
+        ring.push(ring[0])
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Polygon', coordinates: [ring] },
+          properties: {
+            featureKind: 'area',
+            id: a.id,
+            hole: a.hole,
+            type: a.type,
+            kind: 'band',
+            width: a.width ?? 3,
+            centerline: a.path,
+            name: a.name,
+            note: a.note,
+          },
+        })
+      }
+    } else if (a.kind === 'polygon' && a.path) {
       // GeoJSON 环需闭合：首尾点相同
       const ring = [...a.path]
       const first = ring[0]
@@ -165,7 +187,23 @@ export function fromGeoJSON(text: string): Partial<GolfData> {
       } else if (g.type === 'Polygon') {
         const ring = (g.coordinates as [number, number][][])[0] ?? []
         const path = ring.slice(0, ring.length - 1) // 去掉闭合重复点
-        if (path.length >= 2) areas.push({ id, hole, type, name, note, kind: 'polygon', path })
+        const centerline = Array.isArray(p.centerline) ? (p.centerline as [number, number][]) : null
+        if (p.kind === 'band' && centerline && centerline.length >= 2) {
+          // 自己导出的等宽带：恢复「中心线 + 宽度」形态，宽度还能继续调；
+          // 别退化成死面，否则以后改宽度只能重画。
+          areas.push({
+            id,
+            hole,
+            type,
+            name,
+            note,
+            kind: 'band',
+            path: centerline,
+            width: num(p.width) ?? 3,
+          })
+        } else if (path.length >= 2) {
+          areas.push({ id, hole, type, name, note, kind: 'polygon', path })
+        }
       } else if (g.type === 'LineString') {
         // 兼容：有人会用 LineString 表示未闭合区域
         const path = g.coordinates as [number, number][]
