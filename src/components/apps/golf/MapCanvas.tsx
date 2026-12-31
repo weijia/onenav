@@ -215,6 +215,20 @@ export default function MapCanvas(props: MapCanvasProps) {
     el.style.cursor = props.drawMode !== 'none' ? 'default' : ''
   }, [props.drawMode])
 
+  /**
+   * 绘制/测量模式下必须关掉双击缩放。
+   * 逐点落顶点时相邻顶点往往只隔几十像素、点击间隔又很短，浏览器会把它当成
+   * dblclick → Leaflet 默认双击缩放当场跳一档，后续顶点整体偏移几十像素
+   * （实测偏差 30–40 m）。这里只在该模式下临时禁用，退出绘制立刻恢复。
+   */
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    const needsSteadyClicks = props.drawMode !== 'none'
+    if (needsSteadyClicks) map.doubleClickZoom.disable()
+    else map.doubleClickZoom.enable()
+  }, [props.drawMode])
+
   // ── 2. 底图切换 ──────────────────────────────────────
   /** 上一次实际使用的瓦片坐标系：切底图时据此把视野换算回存储坐标，再按新坐标系重设视图 */
   const prevCrsRef = useRef<'gcj02' | 'wgs84' | null>(null)
