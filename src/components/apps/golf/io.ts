@@ -288,11 +288,20 @@ export function parseImportText(text: string): ParsedImport {
   throw new Error('无法识别：请导入本应用导出的 JSON，或标准 GeoJSON')
 }
 
-/** 按 id 合并数组：新数据覆盖同 id 项，新 id 追加 */
+/**
+ * 按 id 合并数组：同 id 项**按字段**合并（incoming 里出现的字段覆盖，未出现的字段保留），新 id 追加。
+ *
+ * 为什么不是整体替换：导入常见只带 {id, path} 的"打补丁"数据（比如离线重描了某个面的轮廓）。
+ * 如果整对象替换，会把 type/name/kind 等字段一起冲掉，面就变成"没有类型"的野数据，
+ * 渲染时取 AREA_TYPES[undefined] 直接抛异常、整页白屏（曾经真实踩过）。
+ */
 function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
   const map = new Map<string, T>()
   for (const item of base) map.set(item.id, item)
-  for (const item of incoming) map.set(item.id, item)
+  for (const item of incoming) {
+    const prev = map.get(item.id)
+    map.set(item.id, prev ? ({ ...prev, ...item } as T) : item)
+  }
   return Array.from(map.values())
 }
 
