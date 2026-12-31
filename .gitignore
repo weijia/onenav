@@ -31,3 +31,6 @@ src/version.json
 mobile-*.png
 *-shot-*.png
 /%s
+
+# 本地取证截图与脚本
+.scratch/

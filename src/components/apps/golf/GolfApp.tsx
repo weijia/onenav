@@ -235,6 +235,22 @@ export default function GolfApp() {
     [data, commit],
   )
 
+  /** 单个区域显示 / 隐藏：只切 hidden 标记，几何与导航数据都不动 */
+  const toggleAreaHidden = useCallback(
+    (id: string) => {
+      const a = data.areas.find((x) => x.id === id)
+      if (!a) return
+      patchArea(id, { hidden: !a.hidden })
+    },
+    [data.areas, patchArea],
+  )
+
+  /** 一次性恢复所有隐藏区域（点眼睛逐个开太麻烦） */
+  const showAllAreas = useCallback(() => {
+    if (!data.areas.some((a) => a.hidden)) return
+    commit({ ...data, areas: data.areas.map((a) => (a.hidden ? { ...a, hidden: false } : a)) })
+  }, [data, commit])
+
   // ── 地图点击：按当前绘制模式解释 ─────────────────────────
   const handleMapClick = useCallback(
     (lng: number, lat: number) => {
@@ -766,6 +782,8 @@ export default function GolfApp() {
       }
       setMobileOpen(false)
     },
+    onToggleAreaHidden: toggleAreaHidden,
+    onShowAllAreas: showAllAreas,
     onImport: () => setImportOpen(true),
     onExport: () => handleExport('json'),
     onPrecache: handlePrecache,

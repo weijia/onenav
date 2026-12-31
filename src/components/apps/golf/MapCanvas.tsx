@@ -325,6 +325,8 @@ export default function MapCanvas(props: MapCanvasProps) {
       // 再叠一层通行语义总开关（禁入区 / 可通行区），与侧栏共用 areaVisible 同一口径。
       if (!areaVisible(a.type, visibleAreaTypes, showForbidden, showDrivable)) continue
       if (a.hole !== undefined && visibleHoles[String(a.hole)] === false) continue
+      // 单个区域自己的显示开关（侧栏「区域」列表里的眼睛按钮），与类型/洞号筛选并列
+      if (a.hidden) continue
       const meta = AREA_TYPES[a.type]
       if (!meta) continue
       const style: L.PathOptions = {

@@ -13,6 +13,8 @@ import {
   ChevronRight,
   CloudDownload,
   Download,
+  Eye,
+  EyeOff,
   Layers,
   Lock,
   MapPin,
@@ -56,6 +58,10 @@ export interface SidebarProps {
   onToggleManage: () => void
   selected: SelectedRef | null
   onSelect: (sel: SelectedRef) => void
+  /** 单个区域的显示 / 隐藏（区域列表里的眼睛按钮） */
+  onToggleAreaHidden: (id: string) => void
+  /** 把当前列表里所有隐藏的区域一次性恢复显示 */
+  onShowAllAreas: () => void
   onImport: () => void
   onExport: () => void
   onPrecache: () => void
@@ -140,6 +146,8 @@ export default function Sidebar(props: SidebarProps) {
     onToggleManage,
     selected,
     onSelect,
+    onToggleAreaHidden,
+    onShowAllAreas,
     onImport,
     onExport,
     onPrecache,
@@ -533,21 +541,47 @@ export default function Sidebar(props: SidebarProps) {
             <p className="text-xs text-white/35">暂无区域</p>
           ) : (
             <div className="space-y-1">
-              {listItems.areas.map((a: AreaShape) => (
+              {listItems.areas.some((a) => a.hidden) && (
                 <button
-                  key={a.id}
-                  onClick={() => onSelect({ kind: 'area', id: a.id })}
-                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-left text-xs ${
-                    selected?.id === a.id ? 'bg-blue-500/30' : 'hover:bg-white/10'
-                  }`}
+                  onClick={onShowAllAreas}
+                  className="w-full flex items-center justify-center gap-1 px-2 py-1 rounded text-[11px] bg-white/5 text-white/60 hover:bg-white/10"
                 >
-                  <span
-                    className="w-2.5 h-2.5 rounded-sm shrink-0"
-                    style={{ background: AREA_TYPES[a.type]?.fillColor }}
-                  />
-                  <span className="truncate flex-1 text-white/75">{a.name || AREA_TYPES[a.type].label}</span>
-                  {a.hole !== undefined && <span className="text-white/35 shrink-0">#{a.hole}</span>}
+                  <Eye className="w-3 h-3" />
+                  全部显示（{listItems.areas.filter((a) => a.hidden).length} 个已隐藏）
                 </button>
+              )}
+              {listItems.areas.map((a: AreaShape) => (
+                <div
+                  key={a.id}
+                  className={`w-full flex items-center gap-2 pl-2 pr-1 py-1.5 rounded text-xs ${
+                    selected?.id === a.id ? 'bg-blue-500/30' : 'hover:bg-white/10'
+                  } ${a.hidden ? 'opacity-45' : ''}`}
+                >
+                  <button
+                    onClick={() => onSelect({ kind: 'area', id: a.id })}
+                    className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm shrink-0"
+                      style={{ background: AREA_TYPES[a.type]?.fillColor }}
+                    />
+                    <span className="truncate flex-1 text-white/75">
+                      {a.name || AREA_TYPES[a.type].label}
+                    </span>
+                    {a.hole !== undefined && <span className="text-white/35 shrink-0">#{a.hole}</span>}
+                  </button>
+                  {/* 单个区域的显示开关：只改渲染，不动几何 */}
+                  <button
+                    onClick={() => onToggleAreaHidden(a.id)}
+                    title={a.hidden ? '显示这个区域' : '隐藏这个区域（只隐藏显示，不删除）'}
+                    aria-label={a.hidden ? '显示这个区域' : '隐藏这个区域'}
+                    className={`shrink-0 p-1 rounded ${
+                      a.hidden ? 'text-white/40 hover:text-white/70' : 'text-emerald-300/80 hover:text-emerald-200'
+                    }`}
+                  >
+                    {a.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               ))}
             </div>
           )}

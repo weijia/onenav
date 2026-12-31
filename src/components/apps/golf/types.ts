@@ -111,6 +111,11 @@ export interface AreaShape {
   center?: [number, number]
   /** 圆形半径（米） */
   radius?: number
+  /**
+   * 单个区域的显示开关（只影响渲染，不动几何、不影响导航与导出）。
+   * 数据来自旧文档时该字段为 undefined，语义等同「显示」。
+   */
+  hidden?: boolean
 }
 
 // ───────────────────────────────────────────────────────────
