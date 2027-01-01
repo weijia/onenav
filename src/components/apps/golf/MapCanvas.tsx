@@ -447,6 +447,8 @@ export default function MapCanvas(props: MapCanvasProps) {
     // 直接把场地边界减去所有 forbidden 面，把结果（外环 + 洞）画成一层青色的面。
     // 洞的位置露出底图，等于「这里车进不去」；剩下的青色就是球包车能开的地方。
     if (handlersRef.current.showAutoDrivable !== false) {
+      // 逐层检查时把派生层压淡：它盖住整个球场，会把正被检查的那层「浇」成一色
+      const inspecting = inspect !== 'all'
       const { parts } = computeAutoDrivable(data.areas, { bounds: data.bounds })
       for (const poly of parts) {
         const latlngs = poly.map((ring) => ring.map(([lng2, lat2]) => ll(lng2, lat2)))
@@ -454,9 +456,9 @@ export default function MapCanvas(props: MapCanvasProps) {
         L.polygon(latlngs, {
           color: '#22d3ee',
           fillColor: '#06b6d4',
-          fillOpacity: 0.16,
+          fillOpacity: inspecting ? 0.05 : 0.16,
           weight: 1,
-          opacity: 0.7,
+          opacity: inspecting ? 0.3 : 0.7,
           dashArray: '10 6',
           interactive: false, // 只做显示层，点击穿透到下面的禁区/球道
         }).addTo(group)
