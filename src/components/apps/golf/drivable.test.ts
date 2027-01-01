@@ -121,6 +121,29 @@ describe('computeAutoDrivable 自动可行区', () => {
     }
   })
 
+  it('整个画到取景框外的禁区不计入「参与相减」，避免界面数字对不上', () => {
+    const outside: [number, number][] = [
+      [114.13, 22.5],
+      [114.131, 22.5],
+      [114.131, 22.501],
+      [114.13, 22.501],
+      [114.13, 22.5],
+    ]
+    const half: [number, number][] = [
+      [114.1218, 22.4898],
+      [114.123, 22.4898],
+      [114.123, 22.4902],
+      [114.1218, 22.4902],
+      [114.1218, 22.4898],
+    ]
+    const r = computeAutoDrivable(
+      [makeArea({ type: 'bunker', path: outside }), makeArea({ type: 'water', path: half })],
+      { bounds: BOUNDS },
+    )
+    expect(r.forbiddenCount).toBe(2) // 交代了形状的禁入面
+    expect(r.effectiveForbiddenCount).toBe(1) // 真正与取景框有交集的
+  })
+
   it('多个禁入面按语义类型统一相减（果岭/沙坑/水域都是 forbidden）', () => {
     const a: [number, number][] = [
       [114.1202, 22.4892],

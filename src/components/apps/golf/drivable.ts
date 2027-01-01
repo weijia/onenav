@@ -67,8 +67,10 @@ function closeRing(ring: Ring): Ring {
 export interface DrivableResult {
   /** 差集结果：每个元素是一个多边形（第一个环是外环，其后是洞） */
   parts: Ring[][]
-  /** 参与相减的禁区面数量（只统计真正交代了形状的） */
+  /** 交代了形状的禁区面数量（含整个落在取景框外的） */
   forbiddenCount: number
+  /** 其中真正与取景框有交集、参与相减的面数量（forbiddenCount 减掉框外那些） */
+  effectiveForbiddenCount: number
   /** 取景框环数（0 = 还没定取景框，可行区不可用） */
   boundsCount: number
   /** 结果面积（平方米，球面近似） */
@@ -98,7 +100,7 @@ export function computeAutoDrivable(
   const siteRings = boundsRings.length
     ? boundsRings
     : legacySites.map(areaRing).filter((r): r is Ring => !!r)
-  if (!siteRings.length) return { parts: [], forbiddenCount: 0, boundsCount: 0, areaM2: 0 }
+  if (!siteRings.length) return { parts: [], forbiddenCount: 0, effectiveForbiddenCount: 0, boundsCount: 0, areaM2: 0 }
 
   const forbidden = areas
     .filter((a) => areaAccess(a.type) === 'forbidden' && visible(a))
@@ -129,7 +131,31 @@ export function computeAutoDrivable(
 
   const areaM2 = parts.reduce((sum, poly) => sum + polygonAreaM2(poly), 0)
 
-  return { parts, forbiddenCount: forbidden.length, boundsCount: siteRings.length, areaM2 }
+  // 与取景框毫无交集的面（整个画到框外去了）相减时等于没参与：数出来让界面说实话，
+  // 否则「禁入类 121 块」和「相减 120 块」这种数字对不上会被当成 bug。
+  const effectiveForbiddenCount = forbidden.filter((r) => ringHitsBounds(r, boundsMulti)).length
+
+  return { parts, forbiddenCount: forbidden.length, effectiveForbiddenCount, boundsCount: siteRings.length, areaM2 }
+}
+
+/** 单个环是否与取景框有实际交集（面积 > 1 m²，避免边界刚好贴住算成参与） */
+function ringHitsBounds(ring: Ring, boundsMulti: number[][][][]): boolean {
+  try {
+    const hit = polygonClipping.intersection([[closeRing(ring)]] as never, boundsMulti as never) as unknown as number[][][][]
+    for (const poly of hit) {
+      for (const r of poly) {
+        if (r.length >= 3 && polygonRingAreaM2(r as unknown as Ring) > 1) return true
+      }
+    }
+    return false
+  } catch {
+    return true // 算不出来就别把它说成「框外」，宁可多算一个参与
+  }
+}
+
+/** 单环面积（平方米），用于交集是否为零的判断 */
+function polygonRingAreaM2(ring: Ring): number {
+  return polygonAreaM2([ring])
 }
 
 /**

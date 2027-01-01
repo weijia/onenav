@@ -78,7 +78,12 @@ export interface SidebarProps {
    * 侧栏只做展示与开关，几何由 GolfApp 用 computeAutoDrivable 算好后传进来，
    * 保证「地图上画的那片青色」和「侧栏写的面积」是同一份结果。
    */
-  autoDrivable?: { boundsCount: number; forbiddenCount: number; areaM2: number }
+  autoDrivable?: {
+    boundsCount: number
+    forbiddenCount: number
+    effectiveForbiddenCount: number
+    areaM2: number
+  }
   manageMode: boolean
   onToggleManage: () => void
   selected: SelectedRef | null
@@ -710,14 +715,21 @@ export default function Sidebar(props: SidebarProps) {
             {autoDrivable && autoDrivable.boundsCount > 0 ? (
               <>
                 <p className="text-[11px] text-white/35 leading-4 pt-0.5">
-                  取景框 {autoDrivable.boundsCount} 环 − 参与相减的禁入面 {autoDrivable.forbiddenCount} 块 ≈{' '}
+                  取景框 {autoDrivable.boundsCount} 环 − 参与相减的禁入面{' '}
+                  {autoDrivable.effectiveForbiddenCount} 块 ≈{' '}
                   {(autoDrivable.areaM2 / 10000).toFixed(2)} 万 m²
                 </p>
+                {autoDrivable.forbiddenCount > autoDrivable.effectiveForbiddenCount && (
+                  <p className="text-[11px] text-amber-300/70 leading-4">
+                    禁入类共 {autoDrivable.forbiddenCount} 块，其中{' '}
+                    {autoDrivable.forbiddenCount - autoDrivable.effectiveForbiddenCount} 块整个落在取景框外，
+                    相减时没有交集、不参与，等于白圈了，该挪进来或删掉。
+                  </p>
+                )}
                 {accessCounts.forbidden > autoDrivable.forbiddenCount && (
                   <p className="text-[11px] text-amber-300/70 leading-4">
-                    禁入类共 {accessCounts.forbidden} 块，其中{' '}
-                    {accessCounts.forbidden - autoDrivable.forbiddenCount} 块整个落在取景框外，
-                    相减时没有交集、不参与，等于白圈了，该挪到位或删掉。
+                    另有 {accessCounts.forbidden - autoDrivable.forbiddenCount} 块禁入面没交代形状（点不够 / 缺半径），
+                    同样不参与相减，需要重画。
                   </p>
                 )}
               </>
