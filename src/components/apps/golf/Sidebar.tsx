@@ -75,8 +75,14 @@ export interface SidebarProps {
   onSelect: (sel: SelectedRef) => void
   /** 单个区域的显示 / 隐藏（区域列表里的眼睛按钮） */
   onToggleAreaHidden: (id: string) => void
+  /** 单个设施的显示 / 隐藏（设施列表里的眼睛按钮） */
+  onToggleFacilityHidden: (id: string) => void
+  /** 单条码数线的显示 / 隐藏（已隐藏清单里的眼睛按钮） */
+  onToggleLineHidden: (id: string) => void
   /** 把当前列表里所有隐藏的区域一次性恢复显示 */
   onShowAllAreas: () => void
+  /** 一次性恢复所有被单独隐藏的目标（设施 / 区域 / 码数线） */
+  onShowAllHidden: () => void
   onImport: () => void
   onExport: () => void
   onPrecache: () => void
@@ -163,7 +169,10 @@ export default function Sidebar(props: SidebarProps) {
     selected,
     onSelect,
     onToggleAreaHidden,
+    onToggleFacilityHidden,
+    onToggleLineHidden,
     onShowAllAreas,
+    onShowAllHidden,
     onImport,
     onExport,
     onPrecache,
@@ -206,6 +215,34 @@ export default function Sidebar(props: SidebarProps) {
     )
     return { facilities, areas }
   }, [data.facilities, data.areas, activeHole])
+
+  /**
+   * 被单独隐藏的目标清单（设施 / 区域 / 码数线）。
+   * 隐藏之后它们在图上就不画了，点不到，所以必须在这里留一个「找回」入口，
+   * 否则刷新一次就永远找不到、也不知道自己藏了什么。
+   */
+  const hiddenItems = useMemo(() => {
+    const fac = data.facilities
+      .filter((f) => f.hidden)
+      .map((f) => ({
+        kind: 'facility' as const,
+        id: f.id,
+        label: facilityTitle(f),
+        color: FACILITY_TYPES[f.type]?.color,
+      }))
+    const ar = data.areas
+      .filter((a) => a.hidden)
+      .map((a) => ({
+        kind: 'area' as const,
+        id: a.id,
+        label: a.name || AREA_TYPES[a.type]?.label || a.type,
+        color: AREA_TYPES[a.type]?.fillColor,
+      }))
+    const ln = data.lines
+      .filter((l) => l.hidden)
+      .map((l) => ({ kind: 'line' as const, id: l.id, label: l.label || '码数线', color: '#f97316' }))
+    return [...fac, ...ar, ...ln]
+  }, [data.facilities, data.areas, data.lines])
 
   const toggleAllFacilityTypes = (v: boolean) => {
     const next: Record<string, boolean> = {}
@@ -616,22 +653,37 @@ export default function Sidebar(props: SidebarProps) {
           ) : (
             <div className="space-y-1">
               {listItems.facilities.map((f: FacilityPoint) => (
-                <button
+                <div
                   key={f.id}
-                  onClick={() => onSelect({ kind: 'facility', id: f.id })}
-                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-left text-xs ${
+                  className={`w-full flex items-center gap-2 pl-2 pr-1 py-1.5 rounded text-xs ${
                     selected?.id === f.id ? 'bg-blue-500/30' : 'hover:bg-white/10'
-                  }`}
+                  } ${f.hidden ? 'opacity-45' : ''}`}
                 >
-                  <span
-                    className="w-2.5 h-2.5 rounded-sm shrink-0"
-                    style={{ background: FACILITY_TYPES[f.type]?.color }}
-                  />
-                  <span className="truncate flex-1 text-white/75">{facilityTitle(f)}</span>
-                  {f.hole !== undefined && (
-                    <span className="text-white/35 shrink-0">#{f.hole}</span>
-                  )}
-                </button>
+                  <button
+                    onClick={() => onSelect({ kind: 'facility', id: f.id })}
+                    className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm shrink-0"
+                      style={{ background: FACILITY_TYPES[f.type]?.color }}
+                    />
+                    <span className="truncate flex-1 text-white/75">{facilityTitle(f)}</span>
+                    {f.hole !== undefined && (
+                      <span className="text-white/35 shrink-0">#{f.hole}</span>
+                    )}
+                  </button>
+                  {/* 单个设施的显示开关：只改渲染，不动坐标 */}
+                  <button
+                    onClick={() => onToggleFacilityHidden(f.id)}
+                    title={f.hidden ? '显示这个设施' : '隐藏这个设施（只隐藏显示，不删除）'}
+                    aria-label={f.hidden ? '显示这个设施' : '隐藏这个设施'}
+                    className={`shrink-0 p-1 rounded ${
+                      f.hidden ? 'text-white/40 hover:text-white/70' : 'text-emerald-300/80 hover:text-emerald-200'
+                    }`}
+                  >
+                    {f.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -682,6 +734,65 @@ export default function Sidebar(props: SidebarProps) {
                     }`}
                   >
                     {a.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Section>
+
+        {/* 已隐藏清单：隐藏不是删除，这里是唯一的「找回」入口 */}
+        <Section
+          title={`已隐藏（${hiddenItems.length}）`}
+          icon={<EyeOff className="w-4 h-4" />}
+        >
+          {hiddenItems.length === 0 ? (
+            <p className="text-xs text-white/35 leading-5">
+              没有单独隐藏的目标。在地图上点选任一设施 / 区域 / 码数线，信息卡右上角的
+              「隐藏」就只藏这一个。
+            </p>
+          ) : (
+            <div className="space-y-1">
+              <button
+                onClick={onShowAllHidden}
+                className="w-full flex items-center justify-center gap-1 px-2 py-1 rounded text-[11px] bg-white/5 text-white/60 hover:bg-white/10"
+              >
+                <Eye className="w-3 h-3" />
+                全部显示（{hiddenItems.length} 个已隐藏）
+              </button>
+              {hiddenItems.map((h) => (
+                <div
+                  key={`${h.kind}:${h.id}`}
+                  className={`w-full flex items-center gap-2 pl-2 pr-1 py-1.5 rounded text-xs opacity-60 hover:opacity-90 ${
+                    selected?.id === h.id ? 'bg-blue-500/30' : 'hover:bg-white/10'
+                  }`}
+                >
+                  <button
+                    onClick={() => onSelect({ kind: h.kind, id: h.id })}
+                    className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm shrink-0"
+                      style={{ background: h.color }}
+                    />
+                    <span className="truncate flex-1 text-white/75">{h.label}</span>
+                    <span className="text-white/30 shrink-0">
+                      {h.kind === 'facility' ? '设施' : h.kind === 'area' ? '区域' : '线'}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() =>
+                      h.kind === 'facility'
+                        ? onToggleFacilityHidden(h.id)
+                        : h.kind === 'area'
+                          ? onToggleAreaHidden(h.id)
+                          : onToggleLineHidden(h.id)
+                    }
+                    title="重新显示（不恢复也不影响数据）"
+                    aria-label="重新显示"
+                    className="shrink-0 p-1 rounded text-white/40 hover:text-white/70"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}

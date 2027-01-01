@@ -70,6 +70,11 @@ export interface FacilityPoint {
   lng: number
   /** GCJ-02 纬度 */
   lat: number
+  /**
+   * 单个设施的显示开关（与 AreaShape.hidden 同一语义：只影响渲染，不删数据、不影响导出）。
+   * 用于「这块点挡着我要检查的面，先藏一下」这类临时取舍。
+   */
+  hidden?: boolean
 }
 
 // ───────────────────────────────────────────────────────────
@@ -177,6 +182,8 @@ export interface DistanceLine {
   label?: string
   from: [number, number]
   to: [number, number]
+  /** 单条码数线的显示开关（只影响渲染） */
+  hidden?: boolean
 }
 
 // ───────────────────────────────────────────────────────────

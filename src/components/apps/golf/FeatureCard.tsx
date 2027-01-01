@@ -6,7 +6,7 @@
  * - 管理模式：可编辑名称/类型/子类型/所属洞/备注，可删除
  */
 
-import { Trash2, Navigation, X } from 'lucide-react'
+import { Trash2, Navigation, X, Eye, EyeOff } from 'lucide-react'
 import {
   AREA_TYPES,
   AREA_TYPE_KEYS,
@@ -31,6 +31,11 @@ export interface FeatureCardProps {
   onPatchFacility: (id: string, patch: Partial<FacilityPoint>) => void
   onPatchArea: (id: string, patch: Partial<AreaShape>) => void
   onPatchLine: (id: string, patch: Partial<DistanceLine>) => void
+  /**
+   * 只隐藏 / 显示「当前选中的这一个」目标（设施 / 区域 / 码数线）。
+   * 写的是 hidden 标记，不删数据：隐藏后几何、导航、导出都还在，只是图上不画。
+   */
+  onToggleHidden: () => void
   onDelete: () => void
   onClose: () => void
   onNavigate: (lng: number, lat: number, label: string) => void
@@ -60,6 +65,7 @@ export default function FeatureCard(props: FeatureCardProps) {
     onPatchFacility,
     onPatchArea,
     onPatchLine,
+    onToggleHidden,
     onDelete,
     onClose,
     onNavigate,
@@ -94,6 +100,9 @@ export default function FeatureCard(props: FeatureCardProps) {
         ? (line.label || '码数线')
         : ''
 
+  /** 当前这一个目标是不是已经被单独隐藏 */
+  const isHidden = (facility?.hidden ?? area?.hidden ?? line?.hidden ?? false) === true
+
   return (
     <div className="absolute left-3 bottom-3 z-[500] w-[290px] max-w-[calc(100%-24px)] rounded-xl bg-slate-900/95 border border-white/15 shadow-xl backdrop-blur p-3">
       <div className="flex items-start gap-2 mb-2">
@@ -111,10 +120,32 @@ export default function FeatureCard(props: FeatureCardProps) {
             {area?.hole !== undefined && ` · 第 ${area.hole} 洞`}
           </p>
         </div>
+        <button
+          onClick={onToggleHidden}
+          title={
+            isHidden
+              ? '重新显示这一个目标'
+              : '只隐藏这一个目标（不删除，几何 / 通行语义 / 导出都保留）'
+          }
+          className={`shrink-0 flex items-center gap-1 px-1.5 py-1 rounded text-[11px] ${
+            isHidden
+              ? 'bg-white/15 text-white/70 hover:bg-white/25'
+              : 'bg-white/5 text-emerald-300/80 hover:bg-white/10 hover:text-emerald-200'
+          }`}
+        >
+          {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          {isHidden ? '显示' : '隐藏'}
+        </button>
         <button onClick={onClose} className="shrink-0 text-white/40 hover:text-white p-0.5">
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {isHidden && (
+        <div className="mb-2 px-2 py-1.5 rounded-lg bg-white/10 text-xs text-white/55">
+          已隐藏这一个 · 地图上不画，几何与通行语义都还在
+        </div>
+      )}
 
       {/* 到果岭距离 */}
       {toGreenMeters !== null && (

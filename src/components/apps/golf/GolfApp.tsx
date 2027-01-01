@@ -37,6 +37,7 @@ import {
 } from './types'
 import { distanceMeters, formatDistance, wgs84ToGcj02, type DistanceUnit } from './geo'
 import { computeAutoDrivable } from './drivable'
+import { hiddenCounts, isHidden, restoreAll } from './visibility'
 import MapCanvas, { type DrawMode, type SelectedRef } from './MapCanvas'
 import Sidebar, { type ViewMode } from './Sidebar'
 import FeatureCard from './FeatureCard'
@@ -250,20 +251,50 @@ export default function GolfApp() {
     [data, commit],
   )
 
+  /**
+   * 单个设施 / 区域 / 码数线的显示 / 隐藏。
+   * 只切 hidden 标记：几何、通行语义、导出全都不动，所以「藏一下」是安全操作；
+   * 三类走同一个入口，避免哪一类忘了支持。
+   */
+  const toggleHidden = useCallback(
+    (kind: 'facility' | 'area' | 'line', id: string) => {
+      if (kind === 'facility') {
+        const f = data.facilities.find((x) => x.id === id)
+        if (f) patchFacility(id, { hidden: !isHidden(f) })
+        return
+      }
+      if (kind === 'area') {
+        const a = data.areas.find((x) => x.id === id)
+        if (a) patchArea(id, { hidden: !isHidden(a) })
+        return
+      }
+      const l = data.lines.find((x) => x.id === id)
+      if (l) patchLine(id, { hidden: !isHidden(l) })
+    },
+    [data.facilities, data.areas, data.lines, patchFacility, patchArea, patchLine],
+  )
+
   /** 单个区域显示 / 隐藏：只切 hidden 标记，几何与导航数据都不动 */
   const toggleAreaHidden = useCallback(
-    (id: string) => {
-      const a = data.areas.find((x) => x.id === id)
-      if (!a) return
-      patchArea(id, { hidden: !a.hidden })
-    },
-    [data.areas, patchArea],
+    (id: string) => toggleHidden('area', id),
+    [toggleHidden],
   )
 
   /** 一次性恢复所有隐藏区域（点眼睛逐个开太麻烦） */
   const showAllAreas = useCallback(() => {
     if (!data.areas.some((a) => a.hidden)) return
     commit({ ...data, areas: data.areas.map((a) => (a.hidden ? { ...a, hidden: false } : a)) })
+  }, [data, commit])
+
+  /** 一次性恢复所有被单独隐藏的目标（设施 / 区域 / 码数线一起） */
+  const showAllHidden = useCallback(() => {
+    if (hiddenCounts(data).total === 0) return
+    commit({
+      ...data,
+      facilities: restoreAll(data.facilities),
+      areas: restoreAll(data.areas),
+      lines: restoreAll(data.lines),
+    })
   }, [data, commit])
 
   // ── 地图点击：按当前绘制模式解释 ─────────────────────────
@@ -849,7 +880,10 @@ export default function GolfApp() {
       setMobileOpen(false)
     },
     onToggleAreaHidden: toggleAreaHidden,
+    onToggleFacilityHidden: (id: string) => toggleHidden('facility', id),
+    onToggleLineHidden: (id: string) => toggleHidden('line', id),
     onShowAllAreas: showAllAreas,
+    onShowAllHidden: showAllHidden,
     onImport: () => setImportOpen(true),
     onExport: () => handleExport('json'),
     onPrecache: handlePrecache,
@@ -1279,6 +1313,7 @@ export default function GolfApp() {
             onPatchFacility={patchFacility}
             onPatchArea={patchArea}
             onPatchLine={patchLine}
+            onToggleHidden={() => selected && toggleHidden(selected.kind, selected.id)}
             onDelete={handleDeleteSelected}
             onClose={() => setSelected(null)}
             onNavigate={(lng, lat, label) => {

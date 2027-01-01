@@ -317,6 +317,8 @@ export default function MapCanvas(props: MapCanvasProps) {
       // 与侧边栏一致：只有显式取消勾选（=== false）才隐藏，未设置视为可见。
       if (visibleFacilityTypes[f.type] === false) continue
       if (f.hole !== undefined && visibleHoles[String(f.hole)] === false) continue
+      // 单个设施自己的显示开关（信息卡/侧栏里的眼睛按钮）
+      if (f.hidden) continue
       const color = facilityColor(f)
       const glyph = FACILITY_TYPES[f.type]?.glyph ?? '•'
       const marker = L.marker(ll(f.lng, f.lat), {
@@ -422,6 +424,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     if (showLines) {
       for (const line of data.lines) {
         if (line.hole !== undefined && visibleHoles[String(line.hole)] === false) continue
+        if (line.hidden) continue
         const meters = distanceMeters(line.from, line.to)
         const text = line.label || formatDistance(meters, unit)
         const poly = L.polyline([ll(line.from[0], line.from[1]), ll(line.to[0], line.to[1])], {
