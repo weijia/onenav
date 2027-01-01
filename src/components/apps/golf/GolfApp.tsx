@@ -49,6 +49,18 @@ import { applyImport, parseImportText, precacheTiles, toGeoJSON, type ImportMode
 const MANAGE_PASSWORD = '123'
 
 /**
+ * 视野相关的两个「待办标记」。
+ * 放模块级普通对象而不是 useRef：它们描述的是「这一个球场视图现在等着做什么」，
+ * 不是随渲染变化的状态；而且 React Compiler 的 lint 不允许在回调里改 useRef.current。
+ */
+const viewFlags = {
+  /** 等 GPS 首次回调就把视野居中到「我的位置」（只有用户显式点定位、或空球场开页才置 true） */
+  pendingCenterOnUser: false,
+  /** 球场数据是否已经从库里读完；没读完就别判「这球场没标注」 */
+  dataLoaded: false,
+}
+
+/**
  * 把浏览器的定位错误码翻译成人能看懂的原因，便于排查「点了没反应」。
  * 放在模块作用域：放在组件里会让依赖它的 useCallback 每次渲染都换依赖。
  */
@@ -210,6 +222,10 @@ export default function GolfApp() {
    */
   const bootDataRef = useRef(data)
   bootDataRef.current = data
+  /** 数据是否已经从库里读完（自动定位要等它，别拿空球场当「这球场没标注」） */
+  useEffect(() => {
+    viewFlags.dataLoaded = !loading
+  }, [loading])
 
   /** 可见洞：单洞视图只看当前洞（同时仍尊重图层面板里该洞的勾选） */
   const visibleHoles = useMemo(() => {
@@ -729,18 +745,32 @@ export default function GolfApp() {
     setCoursesOpen(true)
   }, [currentViewCenter])
 
-  /** 切换球场：当前球场自动进库，目标出库成为当前，地图飞到其中心 */
+  /**
+   * 切换球场：当前球场自动进库，目标出库成为当前，视野回到球场本身。
+   *
+   * 「选择球场」的意图是「我要看这个球场」，所以：
+   *   1. 有取景框就缩放到取景框（这才叫定位到球场），没有才退回球场中心 + 存的 zoom；
+   *   2. 顺手清掉「等 GPS 回调就居中到用户」的待办标记 ——
+   *      否则用户在别处点过定位，几百毫秒后回调一到，视野会被拽到他脚下，
+   *      看起来就是「选了球场却被定位到我自己」；
+   *   3. 即使选中的就是当前球场（next === data），也要回球场，不能直接 return 什么都不做。
+   */
   const handleSwitchCourse = useCallback(
     (id: string) => {
       const next = switchToCourse(data, id)
-      if (next === data) return
-      commit(next)
+      viewFlags.pendingCenterOnUser = false
       setSelected(null)
       setTempPoints([])
       setDrawMode('none')
       setActiveHole(null)
       setViewMode('all')
-      flyToTarget(next.center[0], next.center[1], next.zoom)
+      if (next !== data) commit(next)
+      const paths = (next.bounds?.paths ?? []).filter((r) => Array.isArray(r) && r.length >= 3)
+      if (paths.length && mapRef.current) {
+        setFitBoundsReq({ paths: paths as [number, number][][], key: Date.now() })
+      } else {
+        flyToTarget(next.center[0], next.center[1], next.zoom)
+      }
       setCoursesOpen(false)
     },
     [data, commit, flyToTarget],
@@ -752,6 +782,7 @@ export default function GolfApp() {
       const center = currentViewCenter()
       const zoom = mapRef.current?.getZoom() ?? data.zoom
       const next = startNewCourse(data, name, center, Math.max(15, Math.min(zoom, 19)))
+      viewFlags.pendingCenterOnUser = false
       commit(next)
       setSelected(null)
       setTempPoints([])
@@ -790,15 +821,15 @@ export default function GolfApp() {
 
   // ── 定位到「我的位置」 ────────────────────────────────
   // GPS 首次回调是异步的，所以先置一个待居中标记，等拿到坐标再飞行过去。
-  const pendingCenterOnUserRef = useRef(false)
-  const hasCenteredOnUserRef = useRef(false)
+  // 标记放在模块级 viewFlags 上：它描述的是「这一个球场视图的待办」，
+  // 不是随组件重渲染变化的渲染状态，也不是 useRef（lint 不允许在回调里改 .current）。
 
   const locateAndCenter = useCallback(() => {
     if (userLocation) {
       flyToTarget(userLocation.lng, userLocation.lat, 17)
       return
     }
-    pendingCenterOnUserRef.current = true
+    viewFlags.pendingCenterOnUser = true
     if (!gpsActive) handleLocate()
   }, [userLocation, gpsActive, handleLocate, flyToTarget])
 
@@ -808,28 +839,37 @@ export default function GolfApp() {
     if (!('geolocation' in navigator) || !window.isSecureContext) return
     // 球场已经有标注时，开页只静默启动 GPS（地图上打蓝点、供导航用），不把视野拽到"我的位置"。
     // 之前无条件居中，人在外地打开页面就会被拖离球场，看起来像"数据丢了/回到默认中心"。
-    const t = window.setTimeout(() => {
+    //
+    // 判定必须等数据读完：库里读数据是异步的，早先固定等 400 ms 就判，
+    // 遇到慢一点的情况会读到「还没有标注」的空球场，于是把视野飞到用户脚下——
+    // 表现就是「明明有球场，打开却定位到我自己」。改成数据读完再判，最多等 5 秒。
+    let tries = 0
+    let timer = 0
+    const tick = () => {
       if (gpsActive) return
+      const notLoadedYet = !viewFlags.dataLoaded && tries < 16
+      if (notLoadedYet) {
+        tries += 1
+        timer = window.setTimeout(tick, 300)
+        return
+      }
       const d = bootDataRef.current
-      const hasCourseData = (d.facilities?.length ?? 0) + (d.areas?.length ?? 0) > 0
+      const hasCourseData = (d.facilities?.length ?? 0) + (d.areas?.length ?? 0) + (d.bounds?.paths?.length ?? 0) > 0
       if (hasCourseData) handleLocate()
       else locateAndCenter()
-    }, 400)
-    return () => window.clearTimeout(t)
+    }
+    timer = window.setTimeout(tick, 400)
+    return () => window.clearTimeout(timer)
     // 仅挂载时执行一次；locateAndCenter/gpsActive 用初始值即可
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
-    if (!userLocation) {
-      hasCenteredOnUserRef.current = false
-      return
-    }
+    if (!userLocation) return
     // 只有「明确要居中」的路径才飞视野：用户点定位按钮 / 空球场开页自动居中。
     // 后台静默启动的 GPS（球场已有标注时）只打蓝点，不拽视野——否则人不在球场时一开页就被拖走。
-    if (pendingCenterOnUserRef.current) {
-      hasCenteredOnUserRef.current = true
-      pendingCenterOnUserRef.current = false
+    if (viewFlags.pendingCenterOnUser) {
+      viewFlags.pendingCenterOnUser = false
       flyToTarget(userLocation.lng, userLocation.lat, 17)
     }
   }, [userLocation, flyToTarget])
