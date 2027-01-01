@@ -1,9 +1,17 @@
 /**
  * 高尔夫球场地图 —— 侧边栏
  *
- * 自上而下：球场标题 → 在线状态 → 视图模式 → 洞号切换 → 当前洞信息 → 图层控制 → 设施/区域列表 → 工具区。
- * 移动端由父组件把它包进抽屉（Drawer），本组件只负责内容。
+ * 概念上只有四块，顺序就是概念由粗到细的顺序：
+ *   ① 看什么   —— 底图 / 视角（逐层检查，只淡化不隐藏）/ 范围（洞号）
+ *   ② 显示哪些 —— 一棵对象树：取景框 · 区域面（含通行语义分组）· 设施点 · 码数线
+ *   ③ 派生与找回 —— 自动可行区（算出来的）/ 已隐藏清单（藏起来的）
+ *   ④ 清单     —— 设施清单 / 区域清单，用来点选定位，每行带单项眼睛
  *
+ * 可见规则只有一条，所有开关都是它的一个因子：
+ *   可见 = 类别开 × 语义开 × 洞号命中 × 未单项隐藏
+ * 界面里凡是「同名不同物」都写清了：区域面（面）与设施点（点）分开命名，沙坑/果岭两边各自计数。
+ *
+ * 移动端由父组件把它包进抽屉（Drawer），本组件只负责内容。
  * 图层状态由父组件持有并持久化到 localStorage（见 GolfApp），本组件只负责发出变更。
  */
 
@@ -19,6 +27,7 @@ import {
   Lock,
   MapPin,
   Navigation,
+  Route,
   Ruler,
   Unlock,
   Upload,
@@ -33,6 +42,7 @@ import {
   FACILITY_TYPES,
   FACILITY_TYPE_KEYS,
   LEVEL_META,
+  areaAccess,
   facilityTitle,
   type AreaShape,
   type FacilityPoint,
@@ -260,6 +270,48 @@ export default function Sidebar(props: SidebarProps) {
     onLayerChange({ areaTypes: next })
   }
 
+  /** 每类设施点的数量：开关旁边不写数量，用户看不出「关掉的是 0 还是 12 个」 */
+  const facilityCounts = useMemo(() => {
+    const m: Record<string, number> = {}
+    for (const f of data.facilities) m[f.type] = (m[f.type] ?? 0) + 1
+    return m
+  }, [data.facilities])
+
+  /** 区域面按通行语义的块数：语义是同一批面的第二套分组，必须给出块数才看得出影响面 */
+  const accessCounts = useMemo(() => {
+    const c = { forbidden: 0, drivable: 0, neutral: 0 }
+    for (const a of data.areas) c[areaAccess(a.type)] += 1
+    return c
+  }, [data.areas])
+
+  /** 带洞号的对象数：洞号是「范围」而非「类别」，得说清它能筛掉多少东西 */
+  const holeBoundCount = useMemo(
+    () =>
+      data.areas.filter((a) => a.hole !== undefined).length +
+      data.facilities.filter((f) => f.hole !== undefined).length,
+    [data.areas, data.facilities],
+  )
+
+  /**
+   * 某个对象为什么在图上没出现：列表里直接标出原因。
+   * 没有这个标签时，用户看到「类别勾着、数量也对，可是地图上没有」，只能挨个试开关。
+   */
+  const facilityReason = (f: FacilityPoint): string | null => {
+    if (f.hidden) return '单项隐藏'
+    if (layerPrefs.facilityTypes[f.type] === false) return '类别关闭'
+    if (f.hole !== undefined && layerPrefs.holes[String(f.hole)] === false) return '洞号未选'
+    return null
+  }
+  const areaReason = (a: AreaShape): string | null => {
+    if (a.hidden) return '单项隐藏'
+    if (layerPrefs.areaTypes[a.type] === false) return '类别关闭'
+    const access = areaAccess(a.type)
+    if (access === 'forbidden' && layerPrefs.showForbidden === false) return '禁入区关闭'
+    if (access === 'drivable' && layerPrefs.showDrivable === false) return '可通行区关闭'
+    if (a.hole !== undefined && layerPrefs.holes[String(a.hole)] === false) return '洞号未选'
+    return null
+  }
+
   return (
     <div className="flex flex-col h-full text-white">
       {/* 标题 + 在线状态 */}
@@ -410,9 +462,9 @@ export default function Sidebar(props: SidebarProps) {
         </div>
       )}
 
-      {/* 图层控制 */}
       <div className="flex-1 overflow-y-auto">
-        <Section title="图层控制" icon={<Layers className="w-4 h-4" />} defaultOpen>
+        {/* ① 看什么：底图 / 视角 / 范围 —— 这三样只改「怎么看」，不改「有什么」 */}
+        <Section title="① 看什么" icon={<Eye className="w-4 h-4" />} defaultOpen>
           {/* 底图 */}
           <div>
             <p className="text-xs text-white/40 mb-1">底图</p>
@@ -433,42 +485,36 @@ export default function Sidebar(props: SidebarProps) {
             </div>
           </div>
 
-          {/* 设施类型 */}
+          {/* 视角：只调强调度，不隐藏任何对象 */}
           <div>
-            <div className="flex items-center justify-between mb-1">
-              <p className="text-xs text-white/40">设施类型</p>
-              <div className="flex gap-1">
-                <button
-                  onClick={() => toggleAllFacilityTypes(true)}
-                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
-                >
-                  全选
-                </button>
-                <button
-                  onClick={() => toggleAllFacilityTypes(false)}
-                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
-                >
-                  全不选
-                </button>
-              </div>
+            <p className="text-xs text-white/40 mb-1">视角（逐层检查）</p>
+            <div className="grid grid-cols-4 gap-1">
+              {(['all', 0, 1, 2] as const).map((v) => {
+                const cur = (layerPrefs.inspectLevel ?? 'all') === v
+                const text = v === 'all' ? '全部' : LEVEL_META[v].short
+                return (
+                  <button
+                    key={String(v)}
+                    onClick={() => onLayerChange({ inspectLevel: v })}
+                    className={`h-7 rounded text-[11px] ${
+                      cur ? 'bg-teal-500/80 text-white' : 'bg-white/5 text-white/55 hover:bg-white/10'
+                    }`}
+                  >
+                    {text}
+                  </button>
+                )
+              })}
             </div>
-            {FACILITY_TYPE_KEYS.map((k) => (
-              <CheckRow
-                key={k}
-                label={FACILITY_TYPES[k].label}
-                color={FACILITY_TYPES[k].color}
-                checked={layerPrefs.facilityTypes[k] !== false}
-                onChange={(v) =>
-                  onLayerChange({ facilityTypes: { ...layerPrefs.facilityTypes, [k]: v } })
-                }
-              />
-            ))}
+            <p className="text-[11px] text-white/35 leading-4 pt-1">
+              视角只决定哪一层正常显示、其它层淡化留在底下做对位参照，不隐藏任何对象；要真的不画某一类，
+              去下面「② 显示哪些」。
+            </p>
           </div>
 
-          {/* 洞号 */}
+          {/* 范围：洞号 */}
           <div>
             <div className="flex items-center justify-between mb-1">
-              <p className="text-xs text-white/40">洞号</p>
+              <p className="text-xs text-white/40">范围：洞号</p>
               <div className="flex gap-1">
                 <button
                   onClick={() => toggleAllHoles(true)}
@@ -502,32 +548,38 @@ export default function Sidebar(props: SidebarProps) {
                 )
               })}
             </div>
-          </div>
-
-          {/* 通行语义（球包车）：按语义整体收起/展开，与「区域类型」逐个勾选叠加生效 */}
-          <div>
-            <p className="text-xs text-white/40 mb-1">通行语义（球包车）</p>
-            <CheckRow
-              label={`${AREA_ACCESS_META.forbidden.label}（${AREA_ACCESS_META.forbidden.hint}）`}
-              color={AREA_ACCESS_META.forbidden.color}
-              checked={layerPrefs.showForbidden !== false}
-              onChange={(v) => onLayerChange({ showForbidden: v })}
-            />
-            <CheckRow
-              label={`${AREA_ACCESS_META.drivable.label}（${AREA_ACCESS_META.drivable.hint}）`}
-              color={AREA_ACCESS_META.drivable.color}
-              checked={layerPrefs.showDrivable !== false}
-              onChange={(v) => onLayerChange({ showDrivable: v })}
-            />
-            <p className="text-[11px] text-white/35 leading-4 pt-0.5">
-              关掉某一项只会隐藏该语义的区域，下方「区域类型」的逐个勾选仍然生效。
+            <p className="text-[11px] text-white/35 leading-4 pt-1">
+              只对带洞号的对象生效（当前 {holeBoundCount} 个）；没挂洞号的面和点不受影响。
             </p>
           </div>
+        </Section>
 
-          {/* 层级结构：球场取景框 → 地类 → 设施，用于在地图上逐层检查标注 */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <p className="text-xs text-white/40">层级结构（逐层检查）</p>
+        {/* ② 显示哪些：一棵对象树。这里的开关只决定「画不画」，不动任何数据 */}
+        <Section title="② 显示哪些" icon={<Layers className="w-4 h-4" />} defaultOpen>
+          <p className="text-[11px] text-white/35 leading-4 pb-1.5">
+            可见 = 类别开 × 语义开 × 洞号命中 × 未单项隐藏。任一项关掉就不画，但几何与通行语义都还在。
+          </p>
+
+          {/* L0 取景框 */}
+          <div className="rounded border border-white/10 bg-white/[0.03] px-2 py-1.5 mb-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[12px] text-white/80 leading-4">{LEVEL_META[0].label}</span>
+              <span className="text-[11px] text-white/40 shrink-0">
+                {levels[0] ? `${levels[0].count} 环 · ${fmtArea(levels[0].areaM2)}` : '—'}
+              </span>
+            </div>
+            <CheckRow
+              label="显示取景框（虚线，不是要素）"
+              color={LEVEL_META[0].color}
+              checked={layerPrefs.showBounds !== false}
+              onChange={(v) => onLayerChange({ showBounds: v })}
+            />
+          </div>
+
+          {/* 区域面 */}
+          <div className="rounded border border-white/10 bg-white/[0.03] px-2 py-1.5 mb-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-white/80">区域面（面要素）</span>
               <div className="flex gap-1">
                 <button
                   onClick={() => toggleAllAreaTypes(true)}
@@ -543,50 +595,43 @@ export default function Sidebar(props: SidebarProps) {
                 </button>
               </div>
             </div>
+            <p className="text-[10px] text-white/30 leading-3">
+              树林·水域·沙坑群·果岭·球车道…都在这组；下面的「语义」是同一批面的另一种分组方式。
+            </p>
 
-            {/* 逐层检查：选中一层后只有该层正常显示，其他层淡化留作对位参照 */}
-            <div className="grid grid-cols-4 gap-1 mb-1.5">
-              {(['all', 0, 1, 2] as const).map((v) => {
-                const cur = (layerPrefs.inspectLevel ?? 'all') === v
-                const text = v === 'all' ? '全部' : LEVEL_META[v].short
-                return (
-                  <button
-                    key={String(v)}
-                    onClick={() => onLayerChange({ inspectLevel: v })}
-                    className={`h-7 rounded text-[11px] ${
-                      cur ? 'bg-teal-500/80 text-white' : 'bg-white/5 text-white/55 hover:bg-white/10'
-                    }`}
-                  >
-                    {text}
-                  </button>
-                )
-              })}
+            {/* 语义分组：同一批面的第二套开关 */}
+            <div className="mt-1 pt-1 border-t border-white/10">
+              <p className="text-[10px] text-white/30">再按通行语义切一刀</p>
+              <CheckRow
+                label={`${AREA_ACCESS_META.forbidden.label} ${accessCounts.forbidden} 块`}
+                color={AREA_ACCESS_META.forbidden.color}
+                checked={layerPrefs.showForbidden !== false}
+                onChange={(v) => onLayerChange({ showForbidden: v })}
+              />
+              <CheckRow
+                label={`${AREA_ACCESS_META.drivable.label} ${accessCounts.drivable} 块`}
+                color={AREA_ACCESS_META.drivable.color}
+                checked={layerPrefs.showDrivable !== false}
+                onChange={(v) => onLayerChange({ showDrivable: v })}
+              />
+              <p className="text-[10px] text-white/30 leading-3 mt-0.5">
+                语义与类型是「与」的关系：关掉禁入区，沙坑/树林/水域即使类型勾着也不画。
+                中性面 {accessCounts.neutral} 块只看类型。
+              </p>
             </div>
 
-            {levels.map((lv) => {
-              const focused = (layerPrefs.inspectLevel ?? 'all') === lv.level
-              return (
-                <div
-                  key={lv.level}
-                  className={`mb-1.5 rounded border px-2 py-1.5 ${
-                    focused ? 'border-teal-400/60 bg-teal-500/10' : 'border-white/10 bg-white/[0.03]'
-                  }`}
-                >
+            {/* L1 / L2 逐个类型 */}
+            {levels
+              .filter((lv) => lv.level > 0)
+              .map((lv) => (
+                <div key={lv.level} className="mt-1.5">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[12px] text-white/80 leading-4">{LEVEL_META[lv.level].label}</span>
-                    <span className="text-[11px] text-white/40 shrink-0">
-                      {lv.level === 0 ? `${lv.count} 环 · ${fmtArea(lv.areaM2)}` : `${lv.count} 块 · ${fmtArea(lv.areaM2)}`}
+                    <span className="text-[11px] text-white/70">{LEVEL_META[lv.level].label}</span>
+                    <span className="text-[10px] text-white/35 shrink-0">
+                      {lv.count} 块 · {fmtArea(lv.areaM2)}
                     </span>
                   </div>
-                  <p className="text-[10px] text-white/30 leading-3 mb-0.5">{LEVEL_META[lv.level].hint}</p>
-                  {lv.level === 0 ? (
-                    <CheckRow
-                      label="显示取景框（虚线，不是要素）"
-                      color={LEVEL_META[0].color}
-                      checked={layerPrefs.showBounds !== false}
-                      onChange={(v) => onLayerChange({ showBounds: v })}
-                    />
-                  ) : lv.types.length === 0 ? (
+                  {lv.types.length === 0 ? (
                     <p className="text-[11px] text-amber-300/70 leading-4">本层还没有标注</p>
                   ) : (
                     lv.types.map((t) => (
@@ -602,17 +647,60 @@ export default function Sidebar(props: SidebarProps) {
                     ))
                   )}
                 </div>
-              )
-            })}
-            <p className="text-[11px] text-white/35 leading-4">
-              逐层检查按「球场 → 地类 → 设施」走：先确认取景框圈对了范围，再看 L1 的树林/水域有没有漏，
-              最后看 L2 的沙坑、果岭、球车道贴不贴。
-            </p>
+              ))}
           </div>
 
-          {/* 自动可行区：圈禁区反推可行驶面（不再逐段描球车道） */}
-          <div className="pt-1">
-            <p className="text-xs text-white/40 mb-1">自动可行区（禁区反推）</p>
+          {/* 设施点 */}
+          <div className="rounded border border-white/10 bg-white/[0.03] px-2 py-1.5 mb-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] text-white/80">设施点（点标记）</span>
+              <div className="flex gap-1">
+                <button
+                  onClick={() => toggleAllFacilityTypes(true)}
+                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
+                >
+                  全选
+                </button>
+                <button
+                  onClick={() => toggleAllFacilityTypes(false)}
+                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
+                >
+                  全不选
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] text-white/30 leading-3">
+              这里的「沙坑 / 果岭」是图上的点标记；同名的是面，在上面「区域面」那组里。
+            </p>
+            {FACILITY_TYPE_KEYS.map((k) => (
+              <CheckRow
+                key={k}
+                label={`${FACILITY_TYPES[k].label} ${facilityCounts[k] ?? 0} 个`}
+                color={FACILITY_TYPES[k].color}
+                checked={layerPrefs.facilityTypes[k] !== false}
+                onChange={(v) =>
+                  onLayerChange({ facilityTypes: { ...layerPrefs.facilityTypes, [k]: v } })
+                }
+              />
+            ))}
+          </div>
+
+          {/* 码数线 */}
+          <div className="rounded border border-white/10 bg-white/[0.03] px-2 py-1.5">
+            <CheckRow
+              label={`码数线 ${data.lines.length} 条`}
+              color="#f97316"
+              checked={layerPrefs.showDistanceLines}
+              onChange={(v) => onLayerChange({ showDistanceLines: v })}
+            />
+            <p className="text-[10px] text-white/30 leading-3">测量辅助线，不是球场要素，不进导航几何。</p>
+          </div>
+        </Section>
+
+        {/* ③ 派生与找回：算出来的东西 + 被藏起来的清单 */}
+        <Section title="③ 派生与找回" icon={<Route className="w-4 h-4" />}>
+          <div>
+            <p className="text-xs text-white/40 mb-1">自动可行区（禁入面反推，派生结果）</p>
             <CheckRow
               label="绿 = 可行驶（场内减去禁区）"
               color="#22d3ee"
@@ -631,33 +719,26 @@ export default function Sidebar(props: SidebarProps) {
               </p>
             )}
             <p className="text-[11px] text-white/35 leading-4 pt-0.5">
-              禁区宁可圈大一点：多圈只会让可行区变小（保守），漏圈才会把车带进沙坑水塘。
+              它不是标注数据，是「取景框 − 禁入面」算出来的结果，所以没有单独开关之外的东西；
+              单项隐藏的禁区照样参与相减。
             </p>
           </div>
-
-          {/* 区域类型的逐个勾选已经并进上方「层级结构」，这里不再重复一份列表 */}
-
-          {/* 码数线 */}
-          <CheckRow
-            label="码数线"
-            color="#f97316"
-            checked={layerPrefs.showDistanceLines}
-            onChange={(v) => onLayerChange({ showDistanceLines: v })}
-          />
         </Section>
 
-        {/* 设施列表 */}
-        <Section title={`设施（${listItems.facilities.length}）`} icon={<MapPin className="w-4 h-4" />}>
+        {/* ④ 清单：点选定位用，不是显示开关 */}
+        <Section title={`设施清单（${listItems.facilities.length}）`} icon={<MapPin className="w-4 h-4" />}>
           {listItems.facilities.length === 0 ? (
             <p className="text-xs text-white/35">暂无设施标记</p>
           ) : (
             <div className="space-y-1">
-              {listItems.facilities.map((f: FacilityPoint) => (
+              {listItems.facilities.map((f: FacilityPoint) => {
+                const reason = facilityReason(f)
+                return (
                 <div
                   key={f.id}
                   className={`w-full flex items-center gap-2 pl-2 pr-1 py-1.5 rounded text-xs ${
                     selected?.id === f.id ? 'bg-blue-500/30' : 'hover:bg-white/10'
-                  } ${f.hidden ? 'opacity-45' : ''}`}
+                  } ${reason ? 'opacity-50' : ''}`}
                 >
                   <button
                     onClick={() => onSelect({ kind: 'facility', id: f.id })}
@@ -668,6 +749,9 @@ export default function Sidebar(props: SidebarProps) {
                       style={{ background: FACILITY_TYPES[f.type]?.color }}
                     />
                     <span className="truncate flex-1 text-white/75">{facilityTitle(f)}</span>
+                    {reason && (
+                      <span className="text-[10px] text-amber-300/80 shrink-0">{reason}</span>
+                    )}
                     {f.hole !== undefined && (
                       <span className="text-white/35 shrink-0">#{f.hole}</span>
                     )}
@@ -684,13 +768,14 @@ export default function Sidebar(props: SidebarProps) {
                     {f.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </Section>
 
-        {/* 区域列表 */}
-        <Section title={`区域（${listItems.areas.length}）`} icon={<Layers className="w-4 h-4" />}>
+        {/* 区域清单 */}
+        <Section title={`区域清单（${listItems.areas.length}）`} icon={<Layers className="w-4 h-4" />}>
           {listItems.areas.length === 0 ? (
             <p className="text-xs text-white/35">暂无区域</p>
           ) : (
@@ -704,12 +789,14 @@ export default function Sidebar(props: SidebarProps) {
                   全部显示（{listItems.areas.filter((a) => a.hidden).length} 个已隐藏）
                 </button>
               )}
-              {listItems.areas.map((a: AreaShape) => (
+              {listItems.areas.map((a: AreaShape) => {
+                const reason = areaReason(a)
+                return (
                 <div
                   key={a.id}
                   className={`w-full flex items-center gap-2 pl-2 pr-1 py-1.5 rounded text-xs ${
                     selected?.id === a.id ? 'bg-blue-500/30' : 'hover:bg-white/10'
-                  } ${a.hidden ? 'opacity-45' : ''}`}
+                  } ${reason ? 'opacity-50' : ''}`}
                 >
                   <button
                     onClick={() => onSelect({ kind: 'area', id: a.id })}
@@ -722,6 +809,9 @@ export default function Sidebar(props: SidebarProps) {
                     <span className="truncate flex-1 text-white/75">
                       {a.name || AREA_TYPES[a.type].label}
                     </span>
+                    {reason && (
+                      <span className="text-[10px] text-amber-300/80 shrink-0">{reason}</span>
+                    )}
                     {a.hole !== undefined && <span className="text-white/35 shrink-0">#{a.hole}</span>}
                   </button>
                   {/* 单个区域的显示开关：只改渲染，不动几何 */}
@@ -736,14 +826,15 @@ export default function Sidebar(props: SidebarProps) {
                     {a.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </Section>
 
         {/* 已隐藏清单：隐藏不是删除，这里是唯一的「找回」入口 */}
         <Section
-          title={`已隐藏（${hiddenItems.length}）`}
+          title={`找回：已隐藏（${hiddenItems.length}）`}
           icon={<EyeOff className="w-4 h-4" />}
         >
           {hiddenItems.length === 0 ? (
