@@ -36,8 +36,8 @@ import {
   type GolfData,
   type LayerPrefs,
 } from './types'
-import { distanceMeters, formatDistance, wgs84ToGcj02, type DistanceUnit } from './geo'
-import { computeAutoDrivable } from './drivable'
+import { bandPolygon, distanceMeters, formatDistance, wgs84ToGcj02, type DistanceUnit } from './geo'
+import { circleRing, computeAutoDrivable } from './drivable'
 import { hiddenCounts, isHidden, restoreAll } from './visibility'
 import MapCanvas, { type DrawMode, type SelectedRef } from './MapCanvas'
 import Sidebar, { type ViewMode } from './Sidebar'
@@ -58,6 +58,39 @@ const viewFlags = {
   pendingCenterOnUser: false,
   /** 球场数据是否已经从库里读完；没读完就别判「这球场没标注」 */
   dataLoaded: false,
+}
+
+/** 所有区域面摊成环：没有取景框时用它估算「球场在哪」 */
+function collectAreaRings(areas: AreaShape[]): [number, number][][] {
+  const out: [number, number][][] = []
+  for (const a of areas) {
+    if (a.kind === 'circle' && a.center && a.radius) {
+      out.push(circleRing(a.center, a.radius))
+    } else if (a.kind === 'band' && a.path && a.path.length >= 2) {
+      const ring = bandPolygon(a.path, a.width ?? 3)
+      if (ring.length >= 3) out.push(ring)
+    } else if (a.path && a.path.length >= 3) {
+      out.push(a.path)
+    }
+  }
+  return out
+}
+
+/** 一组环的包围盒中心 */
+function bboxCenter(rings: [number, number][][]): [number, number] {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const r of rings) {
+    for (const [x, y] of r) {
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
+  }
+  return [(minX + maxX) / 2, (minY + maxY) / 2]
 }
 
 /**
@@ -818,6 +851,35 @@ export default function GolfApp() {
     commit({ ...data, center, zoom })
     setViewCenter(center)
   }, [commit, data, currentViewCenter])
+
+  /**
+   * 打开 / 切换到某个球场时，视野落在「球场本身」。
+   *
+   * 只认几何，不认 data.center：center 是「上次从哪看这个球场」的记录，
+   * 会被「记为打开位置」改写，也可能是历史遗留的脏值（这次就出现过存成用户所在地的情况，
+   * 于是每次打开都飞到那儿，看起来像「定位到了我的位置」）。
+   * 有取景框就按取景框铺满，没有取景框就按所有区域的包围盒，都没有才用 center。
+   * 顺带自愈：存着的中心离几何超过 1 km 就改回包围盒中心。
+   */
+  const focusedCourseRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (loading) return
+    const cid = data.courseId ?? ''
+    if (focusedCourseRef.current === cid) return
+    const paths = (data.bounds?.paths ?? []).filter(
+      (r) => Array.isArray(r) && r.length >= 3,
+    ) as [number, number][][]
+    const geo = paths.length ? paths : collectAreaRings(data.areas)
+    if (!geo.length) return
+    focusedCourseRef.current = cid
+    if (mapRef.current) setFitBoundsReq({ paths: geo, key: Date.now() })
+    const box = bboxCenter(geo)
+    if (distanceMeters(data.center, box) > 1000) {
+      commit({ ...data, center: box })
+    }
+    // focusedCourseRef 挡住 data 变化引起的重复定位
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, data.courseId, data.bounds, data.areas])
 
   // ── 定位到「我的位置」 ────────────────────────────────
   // GPS 首次回调是异步的，所以先置一个待居中标记，等拿到坐标再飞行过去。
