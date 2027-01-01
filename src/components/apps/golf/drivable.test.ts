@@ -143,7 +143,7 @@ describe('computeAutoDrivable 自动可行区', () => {
     expect(r.areaM2).toBeCloseTo(SITE_AREA - polygonAreaM2([a]), -1)
   })
 
-  it('hidden 的禁区默认不参与（与图上看到的一致），includeHidden 时参与', () => {
+  it('「单独隐藏」不影响通行口径：hidden 的禁区默认照样相减，只有显式 includeHidden:false 才排除', () => {
     const hole: [number, number][] = [
       [114.1206, 22.4896],
       [114.1214, 22.4896],
@@ -152,10 +152,15 @@ describe('computeAutoDrivable 自动可行区', () => {
       [114.1206, 22.4896],
     ]
     const areas = [makeArea({ type: 'green', path: hole, hidden: true })]
-    expect(computeAutoDrivable(areas, { bounds: BOUNDS }).forbiddenCount).toBe(0)
+    // 默认口径：藏起来只是不画，禁区还是禁区，可行区不能因此变大
+    const def = computeAutoDrivable(areas, { bounds: BOUNDS })
+    expect(def.forbiddenCount).toBe(1)
+    expect(def.areaM2).toBeLessThan(SITE_AREA)
+    // 只有「按屏幕上看到的东西推演」时才排除
+    expect(computeAutoDrivable(areas, { bounds: BOUNDS, includeHidden: false }).forbiddenCount).toBe(0)
     expect(
-      computeAutoDrivable(areas, { bounds: BOUNDS, includeHidden: true }).forbiddenCount,
-    ).toBe(1)
+      computeAutoDrivable(areas, { bounds: BOUNDS, includeHidden: false }).areaM2,
+    ).toBeCloseTo(SITE_AREA, -1)
   })
 
   it('等宽带与圆形禁区也能参与相减', () => {

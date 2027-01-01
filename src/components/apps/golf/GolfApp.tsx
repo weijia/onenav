@@ -839,6 +839,8 @@ export default function GolfApp() {
    * 不用等保存、也不用切页面。侧栏与地图读的是同一份结果，口径不会分叉。
    */
   const autoDrivable = useMemo(
+    // 不传 includeHidden = 禁区照旧是禁区：「单独隐藏」只影响渲染。
+    // 否则藏掉一块树林，可行区会立刻长出来，把车放进树林。
     () => computeAutoDrivable(data.areas, { bounds: data.bounds }),
     [data.areas, data.bounds],
   )

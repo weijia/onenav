@@ -30,6 +30,7 @@ import {
   type LayerLevel,
 } from './types'
 import { computeAutoDrivable } from './drivable'
+import { isHidden } from './visibility'
 import {
   bandPolygon,
   distanceMeters,
@@ -452,6 +453,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     if (handlersRef.current.showAutoDrivable !== false) {
       // 逐层检查时把派生层压淡：它盖住整个球场，会把正被检查的那层「浇」成一色
       const inspecting = inspect !== 'all'
+      // hidden 照样参与相减（drivable 默认口径）：单目标隐藏只是不画，可行区不会因此变大
       const { parts } = computeAutoDrivable(data.areas, { bounds: data.bounds })
       for (const poly of parts) {
         const latlngs = poly.map((ring) => ring.map(([lng2, lat2]) => ll(lng2, lat2)))
@@ -563,6 +565,8 @@ export default function MapCanvas(props: MapCanvasProps) {
     if (!selected || selected.kind !== 'area' || !manageMode) return
     const area = data.areas.find((a) => a.id === selected.id)
     if (!area) return
+    // 已单独隐藏的区域不画顶点手柄：否则「点隐藏」后西面消失、白点却还挂在那里
+    if (isHidden(area)) return
     const meta = AREA_TYPES[area.type]
     const handleColor = meta?.color ?? '#2563eb'
 
@@ -649,8 +653,11 @@ export default function MapCanvas(props: MapCanvasProps) {
     if (selected.kind === 'facility') {
       const f = data.facilities.find((x) => x.id === selected.id)
       if (!f) return
-      // 选中态不看图层筛选：点/选中了就必须看得见，否则用户点了列表却什么都没有。
-      // 选中态图标与原件同一锚点（尖端落在坐标上），同属 markerPane 且后添加 → 覆盖在原图标之上。
+      // 已单独隐藏的目标不画高亮：否则主图层已经不画它了，这层青色又把原形状顶上来，
+      // 用户看到的就是「点了隐藏却还在，关掉信息卡才消失」。
+      if (isHidden(f)) return
+      // 选中态不看图层筛选（类型 / 洞号）：点/选中了就必须看得见，否则用户点了列表却什么都没有。
+      // 「单独隐藏」是用户对这一个目标的明确指令，优先级高于上面这条，所以先判 hidden。
       L.marker(ll(f.lng, f.lat), {
         pane: 'golfSelection',
         icon: L.divIcon({
@@ -664,6 +671,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     } else if (selected.kind === 'area') {
       const a = data.areas.find((x) => x.id === selected.id)
       if (!a) return
+      if (isHidden(a)) return
       // 同上：选中高亮独立于「区域类型 / 洞号」筛选，保证任何时候选中都有青色描边可见。
       if (a.kind === 'circle' && a.center && a.radius) {
         L.circle(ll(a.center[0], a.center[1]), { ...highlight, radius: a.radius }).addTo(group)
@@ -684,6 +692,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     } else if (selected.kind === 'line') {
       const line = data.lines.find((x) => x.id === selected.id)
       if (!line) return
+      if (isHidden(line)) return
       // 同样不按洞号筛：选中即高亮。
       L.polyline([ll(line.from[0], line.from[1]), ll(line.to[0], line.to[1])], {
         pane: 'golfSelection',

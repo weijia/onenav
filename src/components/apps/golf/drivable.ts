@@ -80,13 +80,16 @@ export interface DrivableResult {
  * @param areas 当前球场的全部区域（会自行按 hidden / access 过滤）
  * @param opts.bounds 取景框（course 级，不是区域）。缺省时退回旧口径：
  *   把 type='site' 的区域当取景框，兼容还没跑过迁移的老文档。
- * @param opts.includeHidden 是否把 hidden=true 的区域也算进几何（默认 false，与图上看到的一致）
+ * @param opts.includeHidden 是否把 hidden=true 的区域也算进几何。
+ *   **默认 true，且应用里就按默认走**：「单独隐藏某一个」只影响渲染，禁区照旧是禁区。
+ *   传 false 只在「按屏幕上看到的东西推演」这类临时用途下才有意义——
+ *   注意那会让可行区朝危险方向变大（藏掉树林，车就能开进树林）。
  */
 export function computeAutoDrivable(
   areas: AreaShape[],
   opts: { includeHidden?: boolean; bounds?: CourseBounds } = {},
 ): DrivableResult {
-  const visible = (a: AreaShape) => opts.includeHidden === true || !a.hidden
+  const visible = (a: AreaShape) => opts.includeHidden !== false || !a.hidden
   const boundsRings: Ring[] = (opts.bounds?.paths ?? [])
     .filter((r) => Array.isArray(r) && r.length >= 3)
     .map((r) => r as Ring)
