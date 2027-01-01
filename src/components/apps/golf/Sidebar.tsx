@@ -573,11 +573,13 @@ export default function Sidebar(props: SidebarProps) {
                     onClick={() =>
                       onLayerChange({ holes: { ...layerPrefs.holes, [String(h.number)]: !on } })
                     }
-                    className={`h-8 rounded text-xs ${
+                    className={`h-9 rounded leading-none flex flex-col items-center justify-center gap-0.5 ${
                       on ? 'bg-emerald-500/70 text-white' : 'bg-white/5 text-white/35'
                     }`}
+                    title={`第 ${h.number} 洞 · Par ${h.par} · 差点 ${h.strokeIndex}${h.note ? ` · ${h.note}` : ''}`}
                   >
-                    {h.number}
+                    <span className="text-xs">{h.number}</span>
+                    <span className="text-[9px] opacity-70">P{h.par}</span>
                   </button>
                 )
               })}
