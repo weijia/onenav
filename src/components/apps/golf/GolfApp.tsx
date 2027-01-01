@@ -93,6 +93,52 @@ function bboxCenter(rings: [number, number][][]): [number, number] {
   return [(minX + maxX) / 2, (minY + maxY) / 2]
 }
 
+/** 环的包围盒（度） */
+function ringBBox(ring: [number, number][]): [number, number, number, number] {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const [x, y] of ring) {
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+  return [minX, minY, maxX, maxY]
+}
+
+/**
+ * 把「离群块」剔掉再算球场范围。
+ *
+ * 老球场里混着别的城市的试验面（实测有一批 id 以 nearby_ 开头的面在杭州），
+ * 直接用全体包围盒会把视野拉到整个东亚——用户看到的就是「地图缩到看不见球场」。
+ * 这里按块重心的中位数锚点、1500 m 半径内取主体，主体为空才退回全体。
+ */
+function robustCourseRings(rings: [number, number][][]): [number, number][][] {
+  if (rings.length <= 2) return rings
+  const cx: number[] = []
+  const cy: number[] = []
+  for (const r of rings) {
+    const [a, b, c, d] = ringBBox(r)
+    cx.push((a + c) / 2)
+    cy.push((b + d) / 2)
+  }
+  const med = (arr: number[]) => {
+    const s = [...arr].sort((p, q) => p - q)
+    return s[Math.floor(s.length / 2)]
+  }
+  const mx = med(cx)
+  const my = med(cy)
+  const kx = 111320 * Math.cos((my * Math.PI) / 180)
+  const within = rings.filter((_, i) => {
+    const dx = (cx[i] - mx) * kx
+    const dy = (cy[i] - my) * 111320
+    return Math.hypot(dx, dy) < 1500
+  })
+  return within.length ? within : rings
+}
+
 /**
  * 把浏览器的定位错误码翻译成人能看懂的原因，便于排查「点了没反应」。
  * 放在模块作用域：放在组件里会让依赖它的 useCallback 每次渲染都换依赖。
@@ -779,10 +825,38 @@ export default function GolfApp() {
   }, [currentViewCenter])
 
   /**
+   * 把视野对准某个球场（打开 / 切换球场时用）。
+   * 只认几何不认 center：center 只是「上次从哪看」的记录，可能是脏值；
+   * 几何里也剔掉离群块（老球场混着别的城市的试验面），最后由跨度兜底。
+   * 返回球场几何的包围盒中心，供调用方顺手修正脏的 center。
+   */
+  const focusCourse = useCallback(
+    (d: GolfData): [number, number] | null => {
+      const paths = (d.bounds?.paths ?? []).filter(
+        (r) => Array.isArray(r) && r.length >= 3,
+      ) as [number, number][][]
+      const geo = paths.length ? paths : robustCourseRings(collectAreaRings(d.areas))
+      if (!geo.length || !mapRef.current) {
+        flyToTarget(d.center[0], d.center[1], d.zoom)
+        return null
+      }
+      const box = bboxCenter(geo)
+      const [minX, minY, maxX, maxY] = ringBBox(geo.flat())
+      const kx = 111320 * Math.cos((box[1] * Math.PI) / 180)
+      const spanKm = Math.max((maxX - minX) * kx, (maxY - minY) * 111320) / 1000
+      // 跨度超过 20 km 说明几何里还混着别的城市，铺满只会缩到什么都看不见，退回中心
+      if (spanKm > 20) flyToTarget(box[0], box[1], Math.max(15, Math.min(d.zoom, 17)))
+      else setFitBoundsReq({ paths: geo, key: Date.now() })
+      return box
+    },
+    [flyToTarget],
+  )
+
+  /**
    * 切换球场：当前球场自动进库，目标出库成为当前，视野回到球场本身。
    *
    * 「选择球场」的意图是「我要看这个球场」，所以：
-   *   1. 有取景框就缩放到取景框（这才叫定位到球场），没有才退回球场中心 + 存的 zoom；
+   *   1. 按球场几何定位（focusCourse），不是按用户位置、也不是按可能被写脏的 center；
    *   2. 顺手清掉「等 GPS 回调就居中到用户」的待办标记 ——
    *      否则用户在别处点过定位，几百毫秒后回调一到，视野会被拽到他脚下，
    *      看起来就是「选了球场却被定位到我自己」；
@@ -798,15 +872,10 @@ export default function GolfApp() {
       setActiveHole(null)
       setViewMode('all')
       if (next !== data) commit(next)
-      const paths = (next.bounds?.paths ?? []).filter((r) => Array.isArray(r) && r.length >= 3)
-      if (paths.length && mapRef.current) {
-        setFitBoundsReq({ paths: paths as [number, number][][], key: Date.now() })
-      } else {
-        flyToTarget(next.center[0], next.center[1], next.zoom)
-      }
+      focusCourse(next)
       setCoursesOpen(false)
     },
-    [data, commit, flyToTarget],
+    [data, commit, focusCourse],
   )
 
   /** 新建球场：以当前视野中心为球场中心，18 洞空壳；原球场自动进库 */
@@ -852,13 +921,13 @@ export default function GolfApp() {
     setViewCenter(center)
   }, [commit, data, currentViewCenter])
 
+
   /**
    * 打开 / 切换到某个球场时，视野落在「球场本身」。
    *
    * 只认几何，不认 data.center：center 是「上次从哪看这个球场」的记录，
    * 会被「记为打开位置」改写，也可能是历史遗留的脏值（这次就出现过存成用户所在地的情况，
    * 于是每次打开都飞到那儿，看起来像「定位到了我的位置」）。
-   * 有取景框就按取景框铺满，没有取景框就按所有区域的包围盒，都没有才用 center。
    * 顺带自愈：存着的中心离几何超过 1 km 就改回包围盒中心。
    */
   const focusedCourseRef = useRef<string | null>(null)
@@ -866,15 +935,9 @@ export default function GolfApp() {
     if (loading) return
     const cid = data.courseId ?? ''
     if (focusedCourseRef.current === cid) return
-    const paths = (data.bounds?.paths ?? []).filter(
-      (r) => Array.isArray(r) && r.length >= 3,
-    ) as [number, number][][]
-    const geo = paths.length ? paths : collectAreaRings(data.areas)
-    if (!geo.length) return
     focusedCourseRef.current = cid
-    if (mapRef.current) setFitBoundsReq({ paths: geo, key: Date.now() })
-    const box = bboxCenter(geo)
-    if (distanceMeters(data.center, box) > 1000) {
+    const box = focusCourse(data)
+    if (box && distanceMeters(data.center, box) > 1000) {
       commit({ ...data, center: box })
     }
     // focusedCourseRef 挡住 data 变化引起的重复定位
