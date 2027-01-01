@@ -81,6 +81,8 @@ function defaultPrefs(holeCount: number): LayerPrefs {
     showAutoDrivable: true,
     // 取景框（球场边界）默认显示：它只是标定范围的参考虚线框，不是要素
     showBounds: true,
+    // 逐层检查默认关闭（全部层同时显示）
+    inspectLevel: 'all',
   }
 }
 
@@ -921,6 +923,7 @@ export default function GolfApp() {
           showDrivable={layerPrefs.showDrivable !== false}
           showAutoDrivable={layerPrefs.showAutoDrivable !== false}
           showBounds={layerPrefs.showBounds !== false}
+          inspectLevel={layerPrefs.inspectLevel ?? 'all'}
           showLines={layerPrefs.showDistanceLines}
           manageMode={manageMode}
           unit={unit}

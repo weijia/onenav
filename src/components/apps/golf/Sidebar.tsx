@@ -32,17 +32,25 @@ import {
   BASEMAP_PROVIDERS,
   FACILITY_TYPES,
   FACILITY_TYPE_KEYS,
-  boundsAreaM2,
+  LEVEL_META,
   facilityTitle,
   type AreaShape,
   type FacilityPoint,
   type GolfData,
   type LayerPrefs,
 } from './types'
+import { levelStats } from './levels'
 import { distanceMeters, formatDistance, type DistanceUnit } from './geo'
 import type { SelectedRef } from './MapCanvas'
 
 export type ViewMode = 'hole' | 'all'
+
+/** 面积显示：小于 1 公顷写平方米，以上写公顷（逐层检查主要看量级，不追求位数） */
+function fmtArea(m2: number): string {
+  if (!Number.isFinite(m2) || m2 <= 0) return '0 m²'
+  if (m2 < 10000) return `${Math.round(m2)} m²`
+  return `${(m2 / 10000).toFixed(2)} ha`
+}
 
 export interface SidebarProps {
   data: GolfData
@@ -168,9 +176,8 @@ export default function Sidebar(props: SidebarProps) {
     onClose,
   } = props
 
-  /** 取景框（球场边界）的环数 / 面积：只作参考显示，不进区域列表 */
-  const boundsRingCount = data.bounds?.paths?.length ?? 0
-  const boundsM2 = boundsAreaM2(data.bounds)
+  /** 层级统计：球场取景框 / 地类 / 设施 各层块数与面积，逐层检查的客观口径 */
+  const levels = useMemo(() => levelStats(data), [data])
 
   /** 当前洞的 Tee → Green 码数（按 Tee 分级分组） */
   const holeInfo = useMemo(() => {
@@ -480,20 +487,89 @@ export default function Sidebar(props: SidebarProps) {
             </p>
           </div>
 
-          {/* 取景框：球场边界只是标定范围的参考框，不是一类地物 */}
+          {/* 层级结构：球场取景框 → 地类 → 设施，用于在地图上逐层检查标注 */}
           <div>
-            <p className="text-xs text-white/40 mb-1">取景框（球场边界）</p>
-            <CheckRow
-              label="显示取景框（虚线，不是要素）"
-              color="#0d9488"
-              checked={layerPrefs.showBounds !== false}
-              onChange={(v) => onLayerChange({ showBounds: v })}
-            />
-            <p className="text-[11px] text-white/35 leading-4 pt-0.5">
-              取景框只回答「在哪个范围内标定」，不进区域列表、不参与并列统计；
-              {boundsM2 > 0
-                ? `当前 ${(boundsM2 / 10000).toFixed(1)} ha（${boundsRingCount} 个环）。`
-                : '当前还没有取景框：在「画多边形」里选「取景框」描一圈即可。'}
+            <div className="flex items-center justify-between mb-1">
+              <p className="text-xs text-white/40">层级结构（逐层检查）</p>
+              <div className="flex gap-1">
+                <button
+                  onClick={() => toggleAllAreaTypes(true)}
+                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
+                >
+                  全选
+                </button>
+                <button
+                  onClick={() => toggleAllAreaTypes(false)}
+                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
+                >
+                  全不选
+                </button>
+              </div>
+            </div>
+
+            {/* 逐层检查：选中一层后只有该层正常显示，其他层淡化留作对位参照 */}
+            <div className="grid grid-cols-4 gap-1 mb-1.5">
+              {(['all', 0, 1, 2] as const).map((v) => {
+                const cur = (layerPrefs.inspectLevel ?? 'all') === v
+                const text = v === 'all' ? '全部' : LEVEL_META[v].short
+                return (
+                  <button
+                    key={String(v)}
+                    onClick={() => onLayerChange({ inspectLevel: v })}
+                    className={`h-7 rounded text-[11px] ${
+                      cur ? 'bg-teal-500/80 text-white' : 'bg-white/5 text-white/55 hover:bg-white/10'
+                    }`}
+                  >
+                    {text}
+                  </button>
+                )
+              })}
+            </div>
+
+            {levels.map((lv) => {
+              const focused = (layerPrefs.inspectLevel ?? 'all') === lv.level
+              return (
+                <div
+                  key={lv.level}
+                  className={`mb-1.5 rounded border px-2 py-1.5 ${
+                    focused ? 'border-teal-400/60 bg-teal-500/10' : 'border-white/10 bg-white/[0.03]'
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[12px] text-white/80 leading-4">{LEVEL_META[lv.level].label}</span>
+                    <span className="text-[11px] text-white/40 shrink-0">
+                      {lv.level === 0 ? `${lv.count} 环 · ${fmtArea(lv.areaM2)}` : `${lv.count} 块 · ${fmtArea(lv.areaM2)}`}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-white/30 leading-3 mb-0.5">{LEVEL_META[lv.level].hint}</p>
+                  {lv.level === 0 ? (
+                    <CheckRow
+                      label="显示取景框（虚线，不是要素）"
+                      color={LEVEL_META[0].color}
+                      checked={layerPrefs.showBounds !== false}
+                      onChange={(v) => onLayerChange({ showBounds: v })}
+                    />
+                  ) : lv.types.length === 0 ? (
+                    <p className="text-[11px] text-amber-300/70 leading-4">本层还没有标注</p>
+                  ) : (
+                    lv.types.map((t) => (
+                      <CheckRow
+                        key={t.type}
+                        label={`${AREA_TYPES[t.type].label} ${t.count} 块 · ${fmtArea(t.areaM2)}`}
+                        color={AREA_TYPES[t.type].fillColor}
+                        checked={layerPrefs.areaTypes[t.type] !== false}
+                        onChange={(v) =>
+                          onLayerChange({ areaTypes: { ...layerPrefs.areaTypes, [t.type]: v } })
+                        }
+                      />
+                    ))
+                  )}
+                </div>
+              )
+            })}
+            <p className="text-[11px] text-white/35 leading-4">
+              逐层检查按「球场 → 地类 → 设施」走：先确认取景框圈对了范围，再看 L1 的树林/水域有没有漏，
+              最后看 L2 的沙坑、果岭、球车道贴不贴。
             </p>
           </div>
 
@@ -522,35 +598,7 @@ export default function Sidebar(props: SidebarProps) {
             </p>
           </div>
 
-          {/* 区域类型 */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <p className="text-xs text-white/40">区域类型</p>
-              <div className="flex gap-1">
-                <button
-                  onClick={() => toggleAllAreaTypes(true)}
-                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
-                >
-                  全选
-                </button>
-                <button
-                  onClick={() => toggleAllAreaTypes(false)}
-                  className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 text-white/50 hover:bg-white/10"
-                >
-                  全不选
-                </button>
-              </div>
-            </div>
-            {AREA_TYPE_KEYS.map((k) => (
-              <CheckRow
-                key={k}
-                label={AREA_TYPES[k].label}
-                color={AREA_TYPES[k].fillColor}
-                checked={layerPrefs.areaTypes[k] !== false}
-                onChange={(v) => onLayerChange({ areaTypes: { ...layerPrefs.areaTypes, [k]: v } })}
-              />
-            ))}
-          </div>
+          {/* 区域类型的逐个勾选已经并进上方「层级结构」，这里不再重复一份列表 */}
 
           {/* 码数线 */}
           <CheckRow

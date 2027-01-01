@@ -19,6 +19,7 @@ import 'leaflet/dist/leaflet.css'
 // 见文件内注释（不要用 fadeAnimation:false，那会连带打掉 flyTo）。
 import './leaflet-tweaks.css'
 import {
+  AREA_LEVEL,
   AREA_TYPES,
   FACILITY_TYPES,
   areaVisible,
@@ -26,6 +27,7 @@ import {
   facilityTitle,
   getBasemap,
   type GolfData,
+  type LayerLevel,
 } from './types'
 import { computeAutoDrivable } from './drivable'
 import {
@@ -55,6 +57,11 @@ export interface MapCanvasProps {
   visibleAreaTypes: Record<string, boolean>
   /** 取景框（球场边界）显示开关；它只是标定范围参考，不是要素 */
   showBounds?: boolean
+  /**
+   * 逐层检查：'all'（或未传）= 各层同时显示；0/1/2 = 只让该层正常显示，
+   * 其他层淡化到很低的不透明度（保留一点影子做对位参考，不直接隐藏）。
+   */
+  inspectLevel?: LayerLevel | 'all'
   /** 禁入区总开关（语义维度） */
   showForbidden: boolean
   /** 可通行区总开关（语义维度） */
@@ -293,6 +300,7 @@ export default function MapCanvas(props: MapCanvasProps) {
     af: props.showForbidden,
     ad: props.showDrivable,
     bd: props.showBounds,
+    lv: props.inspectLevel ?? 'all',
   })
 
   useEffect(() => {
@@ -338,6 +346,9 @@ export default function MapCanvas(props: MapCanvasProps) {
     // 3.15 取景框（球场边界）—— 只是「在哪个范围内标定」的参考框，不是要素：
     //      青绿虚线、不填充、不可点选，既不进区域列表也不参与并列统计。
     const bounds = handlersRef.current.data.bounds
+    const inspect = handlersRef.current.inspectLevel ?? 'all'
+    // 逐层检查时，非当前层只剩淡淡的影子：既不抢眼，又还能当对位参照
+    const dimmed = (level: LayerLevel) => inspect !== 'all' && inspect !== level
     if (bounds && bounds.hidden !== true && handlersRef.current.showBounds !== false) {
       const rings = (bounds.paths ?? [])
         .filter((r) => r.length >= 3)
@@ -345,7 +356,8 @@ export default function MapCanvas(props: MapCanvasProps) {
       if (rings.length) {
         L.polygon(rings, {
           color: '#0d9488',
-          weight: 2,
+          weight: dimmed(0) ? 1 : 2,
+          opacity: dimmed(0) ? 0.18 : 0.9,
           dashArray: '12 6',
           fill: false,
           interactive: false,
@@ -364,11 +376,14 @@ export default function MapCanvas(props: MapCanvasProps) {
       if (a.hidden) continue
       const meta = AREA_TYPES[a.type]
       if (!meta) continue
+      // 逐层检查：本层正常显示，其它层淡淡留在底下当参照
+      const fade = dimmed(AREA_LEVEL[a.type] ?? 2)
       const style: L.PathOptions = {
         color: meta.color,
         fillColor: meta.fillColor,
-        fillOpacity: meta.fillOpacity,
-        weight: 2,
+        fillOpacity: fade ? 0.04 : meta.fillOpacity,
+        weight: fade ? 1 : 2,
+        opacity: fade ? 0.22 : 0.9,
         dashArray: meta.dashArray,
       }
       let layer: L.Path
