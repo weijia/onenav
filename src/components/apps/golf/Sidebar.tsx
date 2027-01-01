@@ -708,10 +708,19 @@ export default function Sidebar(props: SidebarProps) {
               onChange={(v) => onLayerChange({ showAutoDrivable: v })}
             />
             {autoDrivable && autoDrivable.boundsCount > 0 ? (
-              <p className="text-[11px] text-white/35 leading-4 pt-0.5">
-                取景框 {autoDrivable.boundsCount} 环 − 禁入面 {autoDrivable.forbiddenCount} 块 ≈{' '}
-                {(autoDrivable.areaM2 / 10000).toFixed(2)} 万 m²
-              </p>
+              <>
+                <p className="text-[11px] text-white/35 leading-4 pt-0.5">
+                  取景框 {autoDrivable.boundsCount} 环 − 参与相减的禁入面 {autoDrivable.forbiddenCount} 块 ≈{' '}
+                  {(autoDrivable.areaM2 / 10000).toFixed(2)} 万 m²
+                </p>
+                {accessCounts.forbidden > autoDrivable.forbiddenCount && (
+                  <p className="text-[11px] text-amber-300/70 leading-4">
+                    禁入类共 {accessCounts.forbidden} 块，其中{' '}
+                    {accessCounts.forbidden - autoDrivable.forbiddenCount} 块整个落在取景框外，
+                    相减时没有交集、不参与，等于白圈了，该挪到位或删掉。
+                  </p>
+                )}
+              </>
             ) : (
               <p className="text-[11px] text-amber-300/80 leading-4 pt-0.5">
                 还没有取景框：先在「画多边形」里选「取景框」沿球场外围描一圈，再圈禁区（果岭 / 沙坑 / 水域 /
