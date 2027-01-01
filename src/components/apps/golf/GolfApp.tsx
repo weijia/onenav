@@ -19,6 +19,7 @@ import {
   FACILITY_TYPES,
   AREA_TYPES,
   AREA_TYPE_KEYS,
+  FACILITY_TYPE_KEYS,
   areaAccess,
   createDefaultGolfData,
   facilityTitle,
@@ -125,6 +126,10 @@ export default function GolfApp() {
 
   const [selected, setSelected] = useState<SelectedRef | null>(null)
   const [flyTo, setFlyTo] = useState<{ lng: number; lat: number; zoom?: number; key: number } | null>(null)
+  /** 缩放到取景框的请求：key 变一次，MapCanvas 就 fitBounds 一次 */
+  const [fitBoundsReq, setFitBoundsReq] = useState<{ paths: [number, number][][]; key: number } | null>(
+    null,
+  )
 
   const [query, setQuery] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -845,6 +850,33 @@ export default function GolfApp() {
     [data.areas, data.bounds],
   )
 
+  /** 把整场装进视野：只读取景框，与任何类别开关无关 */
+  const fitToCourseBounds = useCallback(() => {
+    const paths = (data.bounds?.paths ?? []).filter((r) => Array.isArray(r) && r.length >= 3)
+    if (!paths.length) return
+    setFitBoundsReq({ paths: paths as [number, number][][], key: Date.now() })
+  }, [data.bounds])
+
+  /**
+   * 只看球场范围：缩放到取景框，同时把区域面 / 设施点 / 码数线 / 自动可行区全关掉。
+   * 用 0（L0）视角，别让「逐层检查」的淡化效果把取景框之外的参考层留在底下。
+   * 这是纯视图操作：不改任何几何，恢复靠 ② 重新勾。
+   */
+  const soleCourseBounds = useCallback(() => {
+    fitToCourseBounds()
+    setLayerPrefs((p) => ({
+      ...p,
+      inspectLevel: 0,
+      showBounds: true,
+      showAutoDrivable: false,
+      showDistanceLines: false,
+      showForbidden: false,
+      showDrivable: false,
+      areaTypes: Object.fromEntries(AREA_TYPE_KEYS.map((k) => [k, false])),
+      facilityTypes: Object.fromEntries(FACILITY_TYPE_KEYS.map((k) => [k, false])),
+    }))
+  }, [fitToCourseBounds])
+
   const sidebarProps = {
     data,
     online,
@@ -886,6 +918,8 @@ export default function GolfApp() {
     onToggleLineHidden: (id: string) => toggleHidden('line', id),
     onShowAllAreas: showAllAreas,
     onShowAllHidden: showAllHidden,
+    onFitCourse: fitToCourseBounds,
+    onSoloCourse: soleCourseBounds,
     onImport: () => setImportOpen(true),
     onExport: () => handleExport('json'),
     onPrecache: handlePrecache,
@@ -969,6 +1003,7 @@ export default function GolfApp() {
           selected={selected}
           userLocation={userLocation}
           flyTo={flyTo}
+          fitBounds={fitBoundsReq}
           onMapClick={handleMapClick}
           onSelect={(kind, id) => setSelected({ kind, id })}
           onMoveFacility={handleMoveFacility}

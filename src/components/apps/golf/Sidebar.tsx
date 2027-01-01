@@ -98,6 +98,10 @@ export interface SidebarProps {
   onShowAllAreas: () => void
   /** 一次性恢复所有被单独隐藏的目标（设施 / 区域 / 码数线） */
   onShowAllHidden: () => void
+  /** 缩放到取景框（只动视野，不改开关） */
+  onFitCourse: () => void
+  /** 只看球场范围：缩放到取景框 + 关掉区域面/设施点/码数线/自动可行区 */
+  onSoloCourse: () => void
   onImport: () => void
   onExport: () => void
   onPrecache: () => void
@@ -188,6 +192,8 @@ export default function Sidebar(props: SidebarProps) {
     onToggleLineHidden,
     onShowAllAreas,
     onShowAllHidden,
+    onFitCourse,
+    onSoloCourse,
     onImport,
     onExport,
     onPrecache,
@@ -513,6 +519,29 @@ export default function Sidebar(props: SidebarProps) {
             <p className="text-[11px] text-white/35 leading-4 pt-1">
               视角只决定哪一层正常显示、其它层淡化留在底下做对位参照，不隐藏任何对象；要真的不画某一类，
               去下面「② 显示哪些」。
+            </p>
+          </div>
+
+          {/* 只看整个球场：缩放到取景框 + 一键清空其它图层 */}
+          <div>
+            <p className="text-xs text-white/40 mb-1">只看整个球场（L0 取景框）</p>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                onClick={onFitCourse}
+                className="h-7 rounded text-[11px] bg-white/5 text-white/60 hover:bg-white/10"
+              >
+                缩放到取景框
+              </button>
+              <button
+                onClick={onSoloCourse}
+                className="h-7 rounded text-[11px] bg-white/5 text-white/60 hover:bg-white/10"
+              >
+                只剩取景框
+              </button>
+            </div>
+            <p className="text-[11px] text-white/35 leading-4 pt-1">
+              「缩放到取景框」只动视野，不改任何开关；「只剩取景框」会把区域面、设施点、码数线、自动可行区一起关掉，
+              图上只留球场范围虚线，要回来看 ② 重新勾。配「港府高清」底图就是整场最清楚的一屏。
             </p>
           </div>
 

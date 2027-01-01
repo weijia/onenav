@@ -86,6 +86,11 @@ export interface MapCanvasProps {
   userLocation: { lng: number; lat: number; accuracy: number } | null
   /** 飞行目标；key 变化即触发一次飞行 */
   flyTo: { lng: number; lat: number; zoom?: number; key: number } | null
+  /**
+   * 缩放到给定范围（取景框）；key 变化即触发一次 fitBounds。
+   * 与 flyTo 分开：这里要的是「正好把整场装进视野」，zoom 得按容器尺寸算，不能写死。
+   */
+  fitBounds?: { paths: [number, number][][]; key: number } | null
   onMapClick: (lng: number, lat: number) => void
   onSelect: (kind: 'facility' | 'area' | 'line', id: string) => void
   onMoveFacility: (id: string, lng: number, lat: number) => void
@@ -750,6 +755,23 @@ export default function MapCanvas(props: MapCanvasProps) {
     map.flyTo(L.latLng(dlat, dlng), target.zoom ?? Math.max(map.getZoom(), 16), { duration: 0.6 })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.flyTo?.key])
+
+  // ── 7.5 缩放到取景框（「只看整个球场」用）───────────────
+  useEffect(() => {
+    const map = mapRef.current
+    const req = props.fitBounds
+    if (!map || !req) return
+    const pts: L.LatLng[] = []
+    for (const ring of req.paths) {
+      for (const [lng, lat] of ring) {
+        const [dlng, dlat] = toDisplay(lng, lat)
+        pts.push(L.latLng(dlat, dlng))
+      }
+    }
+    if (!pts.length) return
+    map.fitBounds(L.latLngBounds(pts), { padding: [24, 24], animate: true, duration: 0.5 })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.fitBounds?.key])
 
   return (
     <div className="relative w-full h-full">
